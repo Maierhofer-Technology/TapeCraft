@@ -1,21 +1,48 @@
 use std::path::{Component, Path, PathBuf};
 
-/// Filesystem authority is supplied by the caller and never through tool arguments.
-pub struct Access(Option<(PathBuf, PathBuf)>);
+/// Filesystem authority is supplied at startup and never through tool arguments.
+pub struct Access(Option<(Root, Root)>);
+struct Root {
+    supplied: PathBuf,
+    physical: PathBuf,
+}
 
 fn existing(path: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err("Use an absolute directory path without '..'".into());
     }
-    if path
-        .symlink_metadata()
-        .map_err(|e| e.to_string())?
-        .is_symlink()
-        || !path.is_dir()
-    {
-        return Err("Choose a directory, not a file or symbolic link".into());
+    tapecraft_archive::canonical_directory(path)
+}
+
+impl Root {
+    fn open(path: &Path) -> Result<Self, String> {
+        Ok(Self {
+            supplied: path.to_owned(),
+            physical: existing(path)?,
+        })
     }
-    path.canonicalize().map_err(|e| e.to_string())
+
+    fn resolve(&self, path: &Path, kind: &str) -> Result<PathBuf, String> {
+        // Check the prefix before any filesystem query, including UNC lookups.
+        let error = || format!("Folder is outside the automation {kind} root");
+        let relative = path
+            .strip_prefix(&self.supplied)
+            .or_else(|_| path.strip_prefix(&self.physical))
+            .map_err(|_| error())?;
+        let mut dir = self.physical.clone();
+        for part in relative.components() {
+            let Component::Normal(name) = part else {
+                return Err(error());
+            };
+            // Revalidate one level at a time to reject intermediate links and junctions.
+            let child = tapecraft_archive::new_child(&dir, name)?;
+            dir = existing(&child)?;
+            if !dir.starts_with(&self.physical) {
+                return Err(error());
+            }
+        }
+        Ok(dir)
+    }
 }
 
 impl Access {
@@ -23,17 +50,14 @@ impl Access {
         Self(None)
     }
     pub fn restricted(read: &Path, write: &Path) -> Result<Self, String> {
-        Ok(Self(Some((existing(read)?, existing(write)?))))
+        Ok(Self(Some((Root::open(read)?, Root::open(write)?))))
     }
 
     pub(crate) fn input(&self, name: &str) -> Result<PathBuf, String> {
-        let dir = existing(Path::new(name))?;
-        if let Some((root, _)) = &self.0
-            && !dir.starts_with(root)
-        {
-            return Err("Folder is outside the automation read root".into());
+        match &self.0 {
+            Some((read, _)) => read.resolve(Path::new(name), "read"),
+            None => existing(Path::new(name)),
         }
-        Ok(dir)
     }
 
     pub(crate) fn destination(&self, name: &str) -> Result<PathBuf, String> {
@@ -41,12 +65,36 @@ impl Access {
         let leaf = path
             .file_name()
             .ok_or("A new destination folder is required")?;
-        let dir = existing(path.parent().ok_or("Missing destination parent")?)?;
-        if let Some((_, root)) = &self.0
-            && !dir.starts_with(root)
-        {
-            return Err("Destination is outside the automation write root".into());
-        }
-        Ok(dir.join(leaf))
+        let parent = path.parent().ok_or("Missing destination parent")?;
+        let dir = match &self.0 {
+            Some((_, write)) => write.resolve(parent, "write")?,
+            None => existing(parent)?,
+        };
+        tapecraft_archive::new_child(&dir, leaf)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    #[test]
+    fn intermediate_links_do_not_grant_authority() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let alias = root.path().join("linked");
+        std::os::unix::fs::symlink(other.path(), &alias).unwrap();
+        std::fs::create_dir(other.path().join("data")).unwrap();
+        let access = Access::restricted(root.path(), root.path()).unwrap();
+        assert!(access.input(alias.join("data").to_str().unwrap()).is_err());
+        assert!(
+            access
+                .destination(alias.join("data/copy").to_str().unwrap())
+                .is_err()
+        );
+        assert!(
+            Access::local()
+                .input(alias.join(".").to_str().unwrap())
+                .is_err()
+        );
     }
 }

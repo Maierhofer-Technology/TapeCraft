@@ -31,10 +31,32 @@ pub struct Entry {
     pub sha256: String,
 }
 
+fn preflight(manifest: &Manifest, limit: u64) -> Result<(), String> {
+    struct Size(u64);
+    impl Write for Size {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self.0.saturating_add(bytes.len() as u64);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut size = Size((manifest.files.len() as u64).saturating_mul(64));
+    serde_json::to_writer_pretty(&mut size, manifest).map_err(|e| e.to_string())?;
+    if size.0 > limit {
+        return Err("Manifest too large. Split the source into smaller archives.".into());
+    }
+    Ok(())
+}
+
 /// Copy a directory into a new archive and read it back to verify every file.
 pub fn create(source: &Path, destination: &Path) -> Result<Manifest, String> {
-    let source = root(source)?;
+    let source = canonical_directory(source)?;
     let mut manifest = inventory(&source)?;
+    // Refuse an unreadable index before writing any payload. A digest grows
+    // from an empty string in the inventory to 64 unescaped ASCII bytes.
+    preflight(&manifest, MAX_INDEX)?;
     let mut output = Output::new(&source, destination)?;
     let data = output.mkdir(DATA)?;
     for dir in &manifest.directories {
@@ -64,7 +86,7 @@ pub fn create(source: &Path, destination: &Path) -> Result<Manifest, String> {
 
 /// Check the format, exact file tree, lengths and digest syntax without reading file contents.
 pub fn inspect(archive: &Path) -> Result<Manifest, String> {
-    let archive = root(archive)?;
+    let archive = canonical_directory(archive)?;
     let index = archive.join(INDEX);
     let metadata = checked_metadata(&index)?;
     if !metadata.is_file() || metadata.len() > MAX_INDEX {
@@ -118,7 +140,7 @@ pub fn restore(archive: &Path, destination: &Path) -> Result<Manifest, String> {
 }
 
 fn read_archive(archive: &Path, destination: Option<&Path>) -> Result<Manifest, String> {
-    let archive = root(archive)?;
+    let archive = canonical_directory(archive)?;
     let manifest = inspect(&archive)?;
     let mut output = destination
         .map(|path| Output::new(&archive, path))
@@ -198,7 +220,8 @@ fn checked_metadata(path: &Path) -> Result<Metadata, String> {
     Ok(metadata)
 }
 
-fn root(path: &Path) -> Result<PathBuf, String> {
+/// Resolve an existing directory, rejecting links and reparse points at its leaf.
+pub fn canonical_directory(path: &Path) -> Result<PathBuf, String> {
     let path = path.components().as_path();
     if !checked_metadata(path)?.is_dir() {
         return Err(at(path, "Expected a directory"));
@@ -207,7 +230,7 @@ fn root(path: &Path) -> Result<PathBuf, String> {
 }
 
 fn inventory(base: &Path) -> Result<Manifest, String> {
-    let base = root(base)?;
+    let base = canonical_directory(base)?;
     let mut pending = vec![String::new()];
     let mut manifest = Manifest {
         format: FORMAT.into(),
@@ -286,6 +309,23 @@ fn portable_name(name: &str) -> bool {
     )
 }
 
+/// Join an untrusted final component without allowing a drive prefix or separator.
+pub fn new_child(parent: &Path, leaf: &std::ffi::OsStr) -> Result<PathBuf, String> {
+    if !leaf.to_str().is_some_and(portable_name)
+        || !matches!(
+            Path::new(leaf).components().collect::<Vec<_>>().as_slice(),
+            [std::path::Component::Normal(_)]
+        )
+    {
+        return Err("Choose a portable folder name".into());
+    }
+    let child = parent.join(leaf);
+    if child.parent() != Some(parent) {
+        return Err("Invalid output parent".into());
+    }
+    Ok(child)
+}
+
 // Use exclusive creation throughout. On failure remove only entries we made,
 // preserving any pre-existing or unexpected files in the destination.
 struct Output {
@@ -308,8 +348,14 @@ impl Output {
         if parent.starts_with(source) {
             return Err("Destination must be outside the source directory".into());
         }
-        let path = parent.join(name);
-        fs::create_dir(&path).map_err(|e| at(&path, e))?;
+        let path = new_child(&parent, name)?;
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&path).map_err(|e| at(&path, e))?;
         Ok(Self {
             path,
             directories: Vec::new(),
@@ -343,5 +389,38 @@ impl Drop for Output {
             }
             let _ = fs::remove_dir(&self.path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn estimate_counts_escaped_names_and_future_digests() {
+        let mut m = Manifest {
+            format: FORMAT.into(),
+            total_bytes: 0,
+            directories: vec![],
+            files: vec![Entry {
+                path: "a b é".into(),
+                bytes: 0,
+                sha256: "f".repeat(64),
+            }],
+        };
+        let exact = serde_json::to_vec_pretty(&m).unwrap().len() as u64;
+        m.files[0].sha256.clear();
+        assert!(preflight(&m, exact).is_ok());
+        assert!(preflight(&m, exact - 1).is_err());
+    }
+    #[test]
+    fn destination_leaf_must_stay_a_single_normal_component() {
+        let parent = std::env::temp_dir();
+        for leaf in ["C:other", "..", ".", "a/b", r"a\b", "NUL", "payload:stream"] {
+            assert!(new_child(&parent, leaf.as_ref()).is_err());
+        }
+        assert_eq!(
+            new_child(&parent, "restored".as_ref()).unwrap(),
+            parent.join("restored")
+        );
     }
 }

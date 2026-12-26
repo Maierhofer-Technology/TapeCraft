@@ -61,6 +61,7 @@ pub fn run() -> Result<(), String> {
 
 #[derive(Default)]
 struct Form {
+    invalid_path: bool,
     source: String,
     archive: String,
     destination: String,
@@ -84,6 +85,7 @@ impl Form {
     }
     fn draw(&mut self, ui: &mut Ui, spec: &Spec) -> bool {
         let mut changed = false;
+
         for field in spec.fields {
             let (label, value) = match field {
                 Field::Drive | Field::Medium => {
@@ -122,10 +124,14 @@ impl Form {
                 } else {
                     "Choose a folder or type an absolute path"
                 });
-                changed |= ui
+                let edited = ui
                     .add_sized([ui.available_width() - 122., 34.], editor)
                     .labelled_by(response.id)
                     .changed();
+                if edited {
+                    self.invalid_path = false;
+                    changed = true;
+                }
                 if ui
                     .button(if dest { "Parent…" } else { "Browse…" })
                     .clicked()
@@ -138,10 +144,19 @@ impl Form {
                             "Restored files"
                         });
                     }
-                    *value = path.display().to_string();
+                    self.invalid_path = false;
+                    if let Some(name) = path.to_str() {
+                        *value = name.to_owned();
+                    } else {
+                        value.clear();
+                        self.invalid_path = true;
+                    }
                     changed = true;
                 }
             });
+        }
+        if self.invalid_path {
+            ui.colored_label(PLUM, "Choose a folder with a UTF-8 path.");
         }
         changed
     }
@@ -245,6 +260,7 @@ impl Desktop {
                 self.active = i;
                 self.outcome = None;
                 self.form.destination.clear();
+                self.form.invalid_path = false;
             }
         }
     }
@@ -385,11 +401,13 @@ fn activity(ui: &mut Ui, out: &Outcome) {
         for row in files {
             let hash = row["sha256"].as_str().unwrap_or_default();
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(row["path"].as_str().unwrap_or_default())
-                        .monospace()
-                        .size(13.),
-                );
+                let path = row["path"].as_str().unwrap_or_default();
+                let width = (ui.available_width() - 205.).max(60.);
+                ui.add_sized(
+                    [width, 20.],
+                    Label::new(RichText::new(path).monospace().size(13.)).truncate(),
+                )
+                .on_hover_text(path);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(caption(hash.get(..12).unwrap_or(hash)).monospace())
                         .on_hover_text(hash);
@@ -465,7 +483,8 @@ impl eframe::App for Desktop {
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.colored_label(ORCHID, "●");
+                    let (dot, _) = ui.allocate_exact_size(vec2(12., 12.), Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 4., ORCHID);
                     ui.label(caption(if busy {
                         "Operation running · wait before closing"
                     } else {
@@ -509,6 +528,64 @@ impl eframe::App for Desktop {
 mod tests {
     use super::*;
     #[test]
+    fn starting_a_simulation_from_the_desktop_verifies_restored_bytes() {
+        let ctx = Context::default();
+        let texture = ctx.load_texture(
+            "fixture",
+            ColorImage::filled([8, 8], WHITE),
+            TextureOptions::default(),
+        );
+        let index = COMMANDS
+            .iter()
+            .position(|s| s.action == Action::Simulate)
+            .unwrap();
+        let mut desktop = Desktop {
+            active: index,
+            form: Form::default(),
+            outcome: None,
+            job: None,
+            about: false,
+            logo: texture,
+        };
+        let mut draw = |events: Vec<Event>| {
+            let mut frame = ctx.run_ui(
+                RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(740., 620.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    desktop.work(ui);
+                },
+            );
+            frame.textures_delta.clear();
+            frame.shapes.iter().find_map(|s| match &s.shape {
+                epaint::Shape::Text(t) if t.galley.text() == COMMANDS[index].label => {
+                    Some(t.pos + t.galley.size() / 2.)
+                }
+                _ => None,
+            })
+        };
+        let pos = draw(vec![]).unwrap();
+        let pointer = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        draw(vec![Event::PointerMoved(pos), pointer(true)]);
+        draw(vec![pointer(false)]);
+        let result = desktop
+            .job
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.evidence, "synthetic");
+        assert_eq!(result.details["file_count"], 4);
+    }
+
+    #[test]
     fn every_action_builds_a_complete_form_at_minimum_size() {
         let ctx = Context::default();
         for spec in COMMANDS {
@@ -518,7 +595,7 @@ mod tests {
                 destination: "output".into(),
                 ..Default::default()
             };
-            let frame = ctx.run_ui(
+            let mut frame = ctx.run_ui(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(780., 540.))),
                     ..Default::default()
@@ -528,6 +605,8 @@ mod tests {
                     form.draw(ui, spec);
                 },
             );
+            // This headless test has no GPU texture consumer.
+            frame.textures_delta.clear();
             assert!(!frame.shapes.is_empty() || spec.fields.is_empty());
             let args = form.args(spec);
             let tool = spec.tool();
