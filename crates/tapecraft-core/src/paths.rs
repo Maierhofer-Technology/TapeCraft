@@ -74,9 +74,31 @@ impl Access {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_child_of_the_write_root_can_be_created() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let access = Access::restricted(root.path(), other.path()).unwrap();
+        for leaf in ["C:folder", "NUL", "folder:stream", "../file"] {
+            let path = std::path::PathBuf::from(format!("{}/{}", other.path().display(), leaf));
+            assert!(access.destination(path.to_str().unwrap()).is_err());
+        }
+        assert!(
+            access
+                .destination(root.path().join("copy").to_str().unwrap())
+                .is_err()
+        );
+        assert_eq!(
+            access
+                .destination(other.path().join("copy").to_str().unwrap())
+                .unwrap(),
+            other.path().canonicalize().unwrap().join("copy")
+        );
+    }
+    #[cfg(unix)]
     #[test]
     fn intermediate_links_do_not_grant_authority() {
         let root = tempfile::tempdir().unwrap();

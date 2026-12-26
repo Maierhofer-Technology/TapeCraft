@@ -349,13 +349,16 @@ impl Output {
             return Err("Destination must be outside the source directory".into());
         }
         let path = new_child(&parent, name)?;
-        let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&path)
+                .map_err(|e| at(&path, e))?;
         }
-        builder.create(&path).map_err(|e| at(&path, e))?;
+        #[cfg(not(unix))]
+        fs::create_dir(&path).map_err(|e| at(&path, e))?;
         Ok(Self {
             path,
             directories: Vec::new(),

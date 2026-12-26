@@ -4,6 +4,8 @@ An offline Rust and egui desktop for preparing and checking portable archives on
 
 **0.1.0 is a hardware-free preview.** Try **Run simulation** to archive, verify and restore generated files in a temporary directory. To use your own files, choose **Create archive**, an existing source folder and a new destination. Keep a separate backup. The files are stored in the clear.
 
+![The synthetic recovery workspace](docs/workspace.png)
+
 ## What works
 
 - Copy, inspect, verify and restore [directory archives](crates/tapecraft-archive/README.md) on local storage. Ordinary files live under `data/`. Each archive has a versioned JSON manifest with SHA-256 digests.
