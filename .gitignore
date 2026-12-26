@@ -1,0 +1,15 @@
+/target/
+/dist/
+/local-media/
+/local-evidence/
+.DS_Store
+*.log
+.env*
+*.tape
+*.vbk
+*.vib
+*.vbm
+*.vrb
+*.pcap*
+*.dmg
+*.app/

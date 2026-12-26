@@ -1,0 +1,347 @@
+//! Portable TapeCraft directory archives. See README.md for the v1 format.
+//! All operations require stable trees without concurrent writers.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::fs::{self, File, Metadata};
+use std::io::{self, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+
+const FORMAT: &str = "tapecraft-archive-v1";
+const INDEX: &str = "manifest.json";
+const DATA: &str = "data";
+const MAX_INDEX: u64 = 64 * 1024 * 1024;
+const MAX_DEPTH: usize = 128;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub format: String,
+    pub total_bytes: u64,
+    pub directories: Vec<String>,
+    pub files: Vec<Entry>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    pub path: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+/// Copy a directory into a new archive and read it back to verify every file.
+pub fn create(source: &Path, destination: &Path) -> Result<Manifest, String> {
+    let source = root(source)?;
+    let mut manifest = inventory(&source)?;
+    let mut output = Output::new(&source, destination)?;
+    let data = output.mkdir(DATA)?;
+    for dir in &manifest.directories {
+        output.mkdir(Path::new(DATA).join(dir))?;
+    }
+    let mut buffer = vec![0; 1024 * 1024];
+    for entry in &mut manifest.files {
+        let mut file = output.file(data.join(&entry.path))?;
+        entry.sha256 = transfer(&source, entry, &mut file, &mut buffer)?;
+        file.sync_all().map_err(|e| at(&entry.path, e))?;
+    }
+
+    // Write the manifest last. An interrupted copy has no usable index.
+    let index = output.path.join(INDEX);
+    let mut file = BufWriter::new(output.file(index.clone())?);
+    serde_json::to_writer_pretty(&mut file, &manifest).map_err(|e| at(&index, e))?;
+    file.flush()
+        .and_then(|_| file.get_ref().sync_all())
+        .map_err(|e| at(&index, e))?;
+    drop(file);
+    if verify(&output.path)? != manifest {
+        return Err("The manifest changed during verification".into());
+    }
+    output.committed = true;
+    Ok(manifest)
+}
+
+/// Check the format, exact file tree, lengths and digest syntax without reading file contents.
+pub fn inspect(archive: &Path) -> Result<Manifest, String> {
+    let archive = root(archive)?;
+    let index = archive.join(INDEX);
+    let metadata = checked_metadata(&index)?;
+    if !metadata.is_file() || metadata.len() > MAX_INDEX {
+        return Err("Expected a regular manifest.json of at most 64 MiB".into());
+    }
+    let mut bytes = Vec::new();
+    File::open(&index)
+        .and_then(|file| file.take(MAX_INDEX + 1).read_to_end(&mut bytes))
+        .map_err(|e| at(&index, e))?;
+    if bytes.len() as u64 > MAX_INDEX {
+        return Err("The manifest exceeds 64 MiB".into());
+    }
+    let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|e| at(&index, e))?;
+    if manifest.format != FORMAT {
+        return Err("Unsupported archive format".into());
+    }
+
+    // Never open a path from the JSON until it matches the independently
+    // enumerated, validated tree byte for byte, including order and case.
+    let actual = inventory(&archive.join(DATA))?;
+    if actual.total_bytes != manifest.total_bytes
+        || actual.directories != manifest.directories
+        || actual.files.len() != manifest.files.len()
+    {
+        return Err("File count, directory list or total size differs from the manifest".into());
+    }
+    for (found, declared) in actual.files.iter().zip(&manifest.files) {
+        if found.path != declared.path || found.bytes != declared.bytes {
+            return Err(format!("Path or size mismatch at {}", found.path));
+        }
+        if declared.sha256.len() != 64
+            || !declared
+                .sha256
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err(format!("Invalid SHA-256 digest for {}", found.path));
+        }
+    }
+    Ok(manifest)
+}
+
+/// Read all archived bytes and compare SHA-256 digests with the manifest.
+pub fn verify(archive: &Path) -> Result<Manifest, String> {
+    read_archive(archive, None)
+}
+
+/// Copy the archive into a new directory, verifying each file as it is read.
+pub fn restore(archive: &Path, destination: &Path) -> Result<Manifest, String> {
+    read_archive(archive, Some(destination))
+}
+
+fn read_archive(archive: &Path, destination: Option<&Path>) -> Result<Manifest, String> {
+    let archive = root(archive)?;
+    let manifest = inspect(&archive)?;
+    let mut output = destination
+        .map(|path| Output::new(&archive, path))
+        .transpose()?;
+    if let Some(out) = &mut output {
+        for dir in &manifest.directories {
+            out.mkdir(dir)?;
+        }
+    }
+    let data = archive.join(DATA);
+    let mut buffer = vec![0; 1024 * 1024];
+    for entry in &manifest.files {
+        let digest = if let Some(out) = &mut output {
+            let mut file = out.file(out.path.join(&entry.path))?;
+            let digest = transfer(&data, entry, &mut file, &mut buffer)?;
+            file.sync_all().map_err(|e| at(&entry.path, e))?;
+            digest
+        } else {
+            transfer(&data, entry, &mut io::sink(), &mut buffer)?
+        };
+        if digest != entry.sha256 {
+            return Err(format!("SHA-256 mismatch for {}", entry.path));
+        }
+    }
+    if let Some(out) = &mut output {
+        out.committed = true;
+    }
+    Ok(manifest)
+}
+
+fn transfer(
+    base: &Path,
+    entry: &Entry,
+    sink: &mut impl Write,
+    buffer: &mut [u8],
+) -> Result<String, String> {
+    let path = base.join(&entry.path);
+    if !checked_metadata(&path)?.is_file() {
+        return Err(format!("Expected a regular file at {}", entry.path));
+    }
+    let mut input = File::open(&path).map_err(|e| at(&path, e))?;
+    let mut remaining = entry.bytes;
+    let mut hash = Sha256::new();
+    loop {
+        let count = match input.read(buffer) {
+            Ok(0) if remaining == 0 => break,
+            Ok(n) if n > 0 && n as u64 <= remaining => n,
+            Ok(_) => return Err(format!("Size changed while reading {}", entry.path)),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(at(&entry.path, e)),
+        };
+        remaining -= count as u64;
+        sink.write_all(&buffer[..count])
+            .map_err(|e| at(&entry.path, e))?;
+        hash.update(&buffer[..count]);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+fn at(path: impl AsRef<Path>, error: impl std::fmt::Display) -> String {
+    format!("{}: {error}", path.as_ref().display())
+}
+
+fn checked_metadata(path: &Path) -> Result<Metadata, String> {
+    let metadata = fs::symlink_metadata(path).map_err(|e| at(path, e))?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(at(path, "Reparse points are unsupported"));
+        }
+    }
+    if metadata.is_symlink() || !(metadata.is_file() || metadata.is_dir()) {
+        return Err(at(path, "Links and special files are unsupported"));
+    }
+    Ok(metadata)
+}
+
+fn root(path: &Path) -> Result<PathBuf, String> {
+    let path = path.components().as_path();
+    if !checked_metadata(path)?.is_dir() {
+        return Err(at(path, "Expected a directory"));
+    }
+    path.canonicalize().map_err(|e| at(path, e))
+}
+
+fn inventory(base: &Path) -> Result<Manifest, String> {
+    let base = root(base)?;
+    let mut pending = vec![String::new()];
+    let mut manifest = Manifest {
+        format: FORMAT.into(),
+        files: Vec::new(),
+        directories: Vec::new(),
+        total_bytes: 0,
+    };
+    while let Some(parent) = pending.pop() {
+        let dir = base.join(&parent);
+        let mut names = HashSet::new();
+        for child in fs::read_dir(&dir).map_err(|e| at(&dir, e))? {
+            let child = child.map_err(|e| at(&dir, e))?;
+            let name = child
+                .file_name()
+                .into_string()
+                .map_err(|_| at(&dir, "Non-UTF-8 name"))?;
+            if !portable_name(&name) || !names.insert(name.to_lowercase()) {
+                return Err(at(child.path(), "Non-portable name or case collision"));
+            }
+            let path = if parent.is_empty() {
+                name
+            } else {
+                format!("{parent}/{name}")
+            };
+            if path.split('/').count() > MAX_DEPTH {
+                return Err(at(child.path(), "Exceeded the 128-component path limit"));
+            }
+            let metadata = checked_metadata(&child.path())?;
+            if metadata.is_dir() {
+                pending.push(path.clone());
+                manifest.directories.push(path);
+            } else {
+                let bytes = metadata.len();
+                manifest.total_bytes = manifest
+                    .total_bytes
+                    .checked_add(bytes)
+                    .ok_or("Archive is too large")?;
+                manifest.files.push(Entry {
+                    path,
+                    bytes,
+                    sha256: String::new(),
+                });
+            }
+        }
+    }
+    manifest.directories.sort_unstable();
+    manifest.files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    Ok(manifest)
+}
+
+fn portable_name(name: &str) -> bool {
+    if name.is_empty()
+        || name.ends_with([' ', '.'])
+        || name
+            .chars()
+            .any(|c| c.is_control() || r#"<>:"/\|?*"#.contains(c))
+    {
+        return false;
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "NUL" | "PRN" | "AUX" | "CONIN$" | "CONOUT$"
+    ) {
+        return false;
+    }
+    !matches!(
+        stem.strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT")),
+        Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+    )
+}
+
+// Use exclusive creation throughout. On failure remove only entries we made,
+// preserving any pre-existing or unexpected files in the destination.
+struct Output {
+    path: PathBuf,
+    directories: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+    committed: bool,
+}
+
+impl Output {
+    fn new(source: &Path, destination: &Path) -> Result<Self, String> {
+        let name = destination
+            .file_name()
+            .ok_or("Choose a new directory name")?;
+        let parent = destination
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let parent = parent.canonicalize().map_err(|e| at(parent, e))?;
+        if parent.starts_with(source) {
+            return Err("Destination must be outside the source directory".into());
+        }
+        let path = parent.join(name);
+        fs::create_dir(&path).map_err(|e| at(&path, e))?;
+        Ok(Self {
+            path,
+            directories: Vec::new(),
+            files: Vec::new(),
+            committed: false,
+        })
+    }
+
+    fn mkdir(&mut self, relative: impl AsRef<Path>) -> Result<PathBuf, String> {
+        let path = self.path.join(relative);
+        fs::create_dir(&path).map_err(|e| at(&path, e))?;
+        self.directories.push(path.clone());
+        Ok(path)
+    }
+
+    fn file(&mut self, path: PathBuf) -> Result<File, String> {
+        let file = File::create_new(&path).map_err(|e| at(&path, e))?;
+        self.files.push(path);
+        Ok(file)
+    }
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        if !self.committed {
+            for path in &self.files {
+                let _ = fs::remove_file(path);
+            }
+            for path in self.directories.iter().rev() {
+                let _ = fs::remove_dir(path);
+            }
+            let _ = fs::remove_dir(&self.path);
+        }
+    }
+}
