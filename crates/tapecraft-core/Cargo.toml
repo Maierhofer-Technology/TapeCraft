@@ -15,7 +15,7 @@ serde.workspace = true
 serde_json.workspace = true
 tapecraft-scsi.workspace = true
 tapecraft-archive.workspace = true
-tapecraft-simulator.workspace = true
+tapecraft-update.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

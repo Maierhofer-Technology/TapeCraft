@@ -1,10 +1,10 @@
 # Recovery on macOS
 
-**TapeCraft v0.1.0 cannot restore a Veeam tape, even with the correct password.**
-It discovers drives through OS metadata and lists compatibility for LTO-5
-through LTO-10 and M8. It creates, inspects, verifies and restores directory
-archives (`manifest.json` and `data/`) on disk or on an externally mounted
-LTFS volume. It has no raw tape I/O. A simulated round trip tests files only.
+**TapeCraft cannot restore a Veeam tape, even with the correct password.**
+By default the desktop reads the OS drive inventory at startup. The generation
+table covers LTO-5 through LTO-10 and M8. TapeCraft creates, inspects, verifies
+and restores directory archives (`manifest.json` and `data/`) on disk or on an
+externally mounted LTFS volume. It has no raw tape I/O.
 
 ## Test a MacBook and SAS drive
 

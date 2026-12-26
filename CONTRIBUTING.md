@@ -8,10 +8,12 @@ Run from the workspace root with stable Rust, rustfmt and Clippy.
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
-cargo run --locked -- run simulate_round_trip
+cargo run --locked -- run check_media '{"drive":6,"medium":"5"}'
 ```
 
-For release changes also run `cargo test --locked --workspace --release` and package on the target OS. Run both debug and release tests. Some UI invariants are debug assertions. For UI work, check the affected native screen at normal and minimum size, keyboard focus, scaling and long paths. A developer build can render the synthetic home screen using the egui test feature.
+The workspace tests include a synthetic archive round trip and offline CLI/MCP checks for all eight operations. Keep release tests offline with local fixtures. Test rejection of installation without desktop approval. For release changes also run `cargo test --locked --workspace --release` and package on the target OS.
+
+For UI work, check the affected screen at normal and minimum size, keyboard focus, scaling and long paths. Check **Settings** with `Cmd+,` on macOS or `Ctrl+,` elsewhere. Drive discovery runs at startup by default. Review device details before sharing a screenshot. A developer build can capture the desktop with the egui test feature.
 
 ```sh
 cargo build --locked --workspace --features tapecraft-ui/preview
@@ -19,3 +21,5 @@ EFRAME_SCREENSHOT_TO=target/workspace.png target/debug/tapecraft
 ```
 
 Review the staged diff and all images before publication. Use generated fixtures. Never submit content from real tapes, equipment serial numbers, labels, credentials or user paths. Keep private bench work outside the repository. Disclose an AI-assisted change and which verifications the contributor actually performed.
+
+For the settings dialog use `TAPECRAFT_PREVIEW_SETTINGS=general TAPECRAFT_CAPTURE=target/settings.png target/debug/tapecraft` with that preview build. Use `updates` for the release pane and `home` for the light start page. Disable automatic update checks and disconnect equipment before creating public screenshots. Review the rendered content for identifiers.

@@ -15,6 +15,7 @@ pub enum Field {
     Destination,
     Drive,
     Medium,
+    Version,
 }
 
 impl Field {
@@ -25,6 +26,7 @@ impl Field {
             Self::Destination => "destination",
             Self::Drive => "drive",
             Self::Medium => "medium",
+            Self::Version => "version",
         }
     }
 
@@ -35,6 +37,7 @@ impl Field {
             _ => json!({"type":"string","minLength":1,"description":match self {
                 Self::Destination => "New absolute directory path. Its parent must already exist.",
                 Self::Archive => "Absolute path of a TapeCraft archive folder.",
+                Self::Version => "Exact release version returned by check_update.",
                 _ => "Absolute path of an existing source folder.",
             }}),
         }
@@ -51,7 +54,7 @@ pub struct Spec {
 
 impl Spec {
     pub fn writes(&self) -> bool {
-        self.fields.contains(&Field::Destination)
+        self.fields.contains(&Field::Destination) || self.action == Action::InstallUpdate
     }
     pub fn tool(&self) -> Value {
         let properties: serde_json::Map<_, _> = self
@@ -61,19 +64,24 @@ impl Spec {
             .collect();
         let required: Vec<_> = self.fields.iter().map(|f| f.key()).collect();
         json!({"name":self.name, "title":self.label, "description":self.help,
-            "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
-            "annotations":{"readOnlyHint":!self.writes(),"destructiveHint":false,"openWorldHint":false}})
+        "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
+        "annotations":{
+            "readOnlyHint":!self.writes(),
+            "destructiveHint":self.action == Action::InstallUpdate,
+            "openWorldHint":matches!(self.action, Action::CheckUpdate | Action::InstallUpdate)
+        }})
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     Discover,
     Compatibility,
-    Simulate,
     Create,
     Inspect,
     Verify,
     Restore,
+    CheckUpdate,
+    InstallUpdate,
 }
 
 use Action::*;
@@ -92,13 +100,6 @@ pub const COMMANDS: &[Spec] = &[
         label: "Check media",
         help: "Compare an LTO drive and cartridge generation. This does not probe a device.",
         fields: &[Drive, Medium],
-    },
-    Spec {
-        action: Simulate,
-        name: "simulate_round_trip",
-        label: "Run simulation",
-        help: "Write four generated files to a temporary folder, verify SHA-256 and compare the restored bytes.",
-        fields: &[],
     },
     Spec {
         action: Create,
@@ -128,6 +129,20 @@ pub const COMMANDS: &[Spec] = &[
         help: "Recover the archive to a new directory and check each file against the manifest.",
         fields: &[Archive, Destination],
     },
+    Spec {
+        action: CheckUpdate,
+        name: "check_update",
+        label: "Check for updates",
+        help: "Check the latest published TapeCraft release online and compare it with the installed version.",
+        fields: &[],
+    },
+    Spec {
+        action: InstallUpdate,
+        name: "install_update",
+        label: "Install update",
+        help: "Install the selected release. Confirm the exact version in the TapeCraft desktop app.",
+        fields: &[Version],
+    },
 ];
 
 pub fn tools() -> Vec<Value> {
@@ -142,6 +157,7 @@ struct Arguments {
     destination: Option<String>,
     drive: Option<u8>,
     medium: Option<String>,
+    version: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -175,6 +191,9 @@ pub fn execute(name: &str, args: Value, access: &Access) -> Result<Outcome, Stri
         .ok_or("Unknown TapeCraft command")?;
     let object = args.as_object().ok_or("Arguments must be an object")?;
     if object.len() != spec.fields.len() || spec.fields.iter().any(|f| args[f.key()].is_null()) {
+        if spec.fields.is_empty() {
+            return Err("This command takes no arguments".into());
+        }
         return Err(format!(
             "Expected exactly these fields: {}",
             spec.fields
@@ -227,11 +246,6 @@ pub fn execute(name: &str, args: Value, access: &Access) -> Result<Outcome, Stri
                 json!({"drive":drive,"medium":label,"read":read,"write":write}),
             )
         }
-        Simulate => files(
-            tapecraft_simulator::round_trip()?,
-            "Simulation passed · restored bytes match",
-            "synthetic",
-        ),
         Create => files(
             archive::create(
                 &access.input(input.source.as_deref().unwrap_or_default())?,
@@ -255,5 +269,23 @@ pub fn execute(name: &str, args: Value, access: &Access) -> Result<Outcome, Stri
             "Restored and checked",
             "filesystem",
         ),
+        CheckUpdate => {
+            let release = tapecraft_update::check()?;
+            let summary = release["summary"]
+                .as_str()
+                .ok_or("Missing release summary")?
+                .to_owned();
+            report(summary, "release", release)
+        }
+        InstallUpdate => {
+            let version = input.version.as_deref().ok_or("Choose a release version")?;
+            access.authorize_install(version)?;
+            tapecraft_update::install(version)?;
+            report(
+                format!("Update to TapeCraft {version} started"),
+                "release",
+                json!({"version":version}),
+            )
+        }
     })
 }

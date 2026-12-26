@@ -1,6 +1,6 @@
 # Desktop, CLI and MCP
 
-One binary launches the native app without arguments. The app contains the JSON CLI and local stdio server. No service is opened at login and no PATH or client configuration is changed. Each invocation sees only its explicit arguments. A command in one process does not select a folder in another.
+One binary provides the desktop, JSON CLI and local stdio server. Launch it without arguments to open the desktop. Drive discovery runs at startup by default. Use **Settings** (`Cmd+,` on macOS, `Ctrl+,` elsewhere) to change startup behavior. CLI and MCP run independently of the desktop and use explicit arguments.
 
 ## Start with the installed Mac application
 
@@ -8,8 +8,8 @@ One binary launches the native app without arguments. The app contains the JSON 
 TC=/Applications/TapeCraft.app/Contents/MacOS/tapecraft
 "$TC" --version
 "$TC" commands
+"$TC" run discover_drives
 "$TC" run check_media '{"drive":6,"medium":"5"}'
-"$TC" run simulate_round_trip
 ```
 
 On Linux use the built `tapecraft` executable. On Windows use `tapecraft.exe`. The catalog, exact field types, required fields and tool annotations are emitted by `commands`. CLI requests take one JSON object. Successful results on stdout contain a summary, evidence type and details. Errors go to stderr with nonzero status.
@@ -18,13 +18,30 @@ On Linux use the built `tapecraft` executable. On Windows use `tapecraft.exe`. T
 | --- | --- | --- |
 | discover_drives | none | Local OS inventory only. A model hint can be unknown. IDs may change on reconnect. |
 | check_media | drive as integer 5–10, medium as string 5–10 or M8 | Theoretical read and write compatibility |
-| simulate_round_trip | none | Generates four files in temporary storage, verifies the archive, restores and compares every byte, then removes the trial |
 | create_archive | source, destination | Copies a source folder to a new unencrypted archive and verifies the filesystem readback |
 | inspect_archive | archive | Reads metadata and checks tree and lengths, without a content digest check |
 | verify_archive | archive | Compares every file with the SHA-256 digests in the manifest |
 | restore_archive | archive, destination | Writes to a new folder and checks each file during transfer |
+| check_update | none | Requests the latest stable release from GitHub using system `curl` |
+| install_update | version as a string | Requires desktop confirmation for this version. CLI and MCP return an error before any download. |
 
-Use absolute folder paths. A destination must be new with a writable, existing parent outside the source. The preview lists up to 50 entries. The manifest on disk has the full list. The operation reads the entire file set even when the preview is truncated.
+Use absolute folder paths. A destination must be new with a writable, existing parent outside the input tree. Results preview up to 50 files. The manifest on disk has the full list. Verification reads the entire file set.
+
+## Local archive workflow
+
+Replace `/absolute/lab` with an existing folder containing an `input` directory. Leave `archive` and `restored` free for TapeCraft to create.
+
+```sh
+"$TC" run create_archive '{"source":"/absolute/lab/input","destination":"/absolute/lab/archive"}'
+"$TC" run verify_archive '{"archive":"/absolute/lab/archive"}'
+"$TC" run restore_archive '{"archive":"/absolute/lab/archive","destination":"/absolute/lab/restored"}'
+```
+
+## Updates
+
+Startup checks are off by default. An explicit `check_update` contacts the fixed [GitHub endpoint](https://api.github.com/repos/Maierhofer-Technology/TapeCraft/releases/latest) over HTTPS. The `release` result includes `current`, `version`, `available`, `supported`, `summary` and `url` in `details`. Check both `available` and `supported` before offering installation.
+
+To install, open **Settings → Updates** in the Apple silicon app launched from `/Applications` or `~/Applications`. Confirm the exact version locally. The updater rechecks the published version and verifies the expected ZIP against GitHub's SHA-256 digest. There is no independent release signature. The installer validates the app bundle, exchanges it with the installed copy and attempts rollback if the launch command fails. Windows and Linux use source builds.
 
 ## Bounded stdio automation
 
@@ -50,7 +67,7 @@ Send one UTF-8 JSON-RPC message per line, up to 1 MiB. Negotiate the protocol fi
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"operator","version":"1"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
-{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"simulate_round_trip","arguments":{}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"check_media","arguments":{"drive":6,"medium":"5"}}}
 ```
 
-The two required roots govern operator-supplied paths. The synthetic trial uses a private, generated OS temporary directory. OS enumeration consults device metadata. Tool calls cannot change roots. Use stable directories, keep other writers out, and grant the smallest necessary access. These checks are application policy, with no OS isolation against malicious concurrent filesystem changes. Clients can see file names, hashes, device names, input paths and error text. Keep recovery data away from external agents and logs.
+The two required roots govern operator-supplied paths. Tool calls cannot change roots or approve installation. Use stable directories, keep other writers out, and grant the smallest necessary access. These checks are application policy, with no OS isolation against malicious concurrent filesystem changes. Clients can see file names, hashes, device names, input paths and error text. Keep recovery data away from external agents and logs.

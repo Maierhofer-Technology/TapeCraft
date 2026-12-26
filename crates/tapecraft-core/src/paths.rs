@@ -1,7 +1,12 @@
 use std::path::{Component, Path, PathBuf};
 
-/// Filesystem authority is supplied at startup and never through tool arguments.
-pub struct Access(Option<(Root, Root)>);
+/// Authority comes from the caller, never from tool arguments.
+pub struct Access(Authority);
+enum Authority {
+    Local,
+    Restricted(Root, Root),
+    Install(String),
+}
 struct Root {
     supplied: PathBuf,
     physical: PathBuf,
@@ -47,16 +52,34 @@ impl Root {
 
 impl Access {
     pub fn local() -> Self {
-        Self(None)
+        Self(Authority::Local)
     }
     pub fn restricted(read: &Path, write: &Path) -> Result<Self, String> {
-        Ok(Self(Some((Root::open(read)?, Root::open(write)?))))
+        Ok(Self(Authority::Restricted(
+            Root::open(read)?,
+            Root::open(write)?,
+        )))
+    }
+
+    /// Mint only after the desktop operator has confirmed this exact version.
+    pub fn approved_install(version: &str) -> Self {
+        Self(Authority::Install(version.to_owned()))
+    }
+
+    pub(crate) fn authorize_install(&self, version: &str) -> Result<(), String> {
+        match &self.0 {
+            Authority::Install(approved) if approved == version && !version.trim().is_empty() => {
+                Ok(())
+            }
+            _ => Err("Confirm this update in the TapeCraft desktop app before installing".into()),
+        }
     }
 
     pub(crate) fn input(&self, name: &str) -> Result<PathBuf, String> {
         match &self.0 {
-            Some((read, _)) => read.resolve(Path::new(name), "read"),
-            None => existing(Path::new(name)),
+            Authority::Restricted(read, _) => read.resolve(Path::new(name), "read"),
+            Authority::Local => existing(Path::new(name)),
+            Authority::Install(_) => Err("Update approval does not grant folder access".into()),
         }
     }
 
@@ -67,8 +90,11 @@ impl Access {
             .ok_or("A new destination folder is required")?;
         let parent = path.parent().ok_or("Missing destination parent")?;
         let dir = match &self.0 {
-            Some((_, write)) => write.resolve(parent, "write")?,
-            None => existing(parent)?,
+            Authority::Restricted(_, write) => write.resolve(parent, "write")?,
+            Authority::Local => existing(parent)?,
+            Authority::Install(_) => {
+                return Err("Update approval does not grant folder access".into());
+            }
         };
         tapecraft_archive::new_child(&dir, leaf)
     }
@@ -77,6 +103,20 @@ impl Access {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn update_approval_is_specific_to_one_version() {
+        let access = Access::approved_install("1.2.3");
+        assert!(access.authorize_install("1.2.3").is_ok());
+        assert!(access.authorize_install("1.2.4").is_err());
+        assert!(Access::approved_install("").authorize_install("").is_err());
+        let root = tempfile::tempdir().unwrap();
+        assert!(access.input(root.path().to_str().unwrap()).is_err());
+        assert!(
+            access
+                .destination(root.path().join("copy").to_str().unwrap())
+                .is_err()
+        );
+    }
     #[test]
     fn only_a_child_of_the_write_root_can_be_created() {
         let root = tempfile::tempdir().unwrap();

@@ -61,28 +61,42 @@ fn desktop_registry_cli_and_mcp_agree_on_every_operation() {
         let args = |prefix: &str| {
             let archive = root.join(format!("{prefix}-archive"));
             match spec.action {
-                Action::Discover | Action::Simulate => json!({}),
+                Action::Discover => json!({}),
                 Action::Compatibility => json!({"drive":7,"medium":"5"}),
                 Action::Create => json!({"source":src,"destination":archive}),
                 Action::Inspect | Action::Verify => json!({"archive":archive}),
                 Action::Restore => {
                     json!({"archive":archive,"destination":root.join(format!("{prefix}-restore"))})
                 }
+                // Exercise both transports without contacting a release server.
+                Action::CheckUpdate => json!({"unexpected":true}),
+                Action::InstallUpdate => json!({"version":"1.2.3"}),
             }
         };
         let cli = binary()
             .args(["run", spec.name, &args("cli").to_string()])
             .output()
             .unwrap();
-        assert!(
-            cli.status.success(),
-            "{}: {}",
-            spec.name,
-            String::from_utf8_lossy(&cli.stderr)
-        );
-        let data: Value = serde_json::from_slice(&cli.stdout).unwrap();
-        assert!(data["summary"].is_string());
-        expected.push(data);
+        let rejection = match spec.action {
+            Action::CheckUpdate => Some("takes no arguments"),
+            Action::InstallUpdate => Some("desktop app"),
+            _ => None,
+        };
+        let stderr = String::from_utf8(cli.stderr).unwrap();
+        if let Some(reason) = rejection {
+            assert!(!cli.status.success());
+            assert!(stderr.contains(reason), "{stderr}");
+            expected.push(Err(stderr
+                .trim()
+                .strip_prefix("TapeCraft: ")
+                .unwrap()
+                .to_owned()));
+        } else {
+            assert!(cli.status.success(), "{}: {stderr}", spec.name);
+            let data: Value = serde_json::from_slice(&cli.stdout).unwrap();
+            assert!(data["summary"].is_string());
+            expected.push(Ok(data));
+        }
         batch.push(call(i + 2, spec.name, args("mcp")));
     }
     let responses = messages(root, &batch);
@@ -91,14 +105,52 @@ fn desktop_registry_cli_and_mcp_agree_on_every_operation() {
     for (i, data) in expected.iter().enumerate() {
         let actual = &responses[i + 2];
         assert_eq!(actual["id"], i + 2);
-        assert_eq!(actual["result"]["isError"], false, "{actual}");
-        assert_eq!(actual["result"]["structuredContent"], *data);
+        assert_eq!(actual["result"]["isError"], data.is_err(), "{actual}");
+        match data {
+            Ok(content) => assert_eq!(&actual["result"]["structuredContent"], content),
+            Err(message) => assert_eq!(actual["result"]["content"][0]["text"], message.as_str()),
+        }
     }
     for prefix in ["cli", "mcp"] {
         assert_eq!(
             fs::read(root.join(format!("{prefix}-restore/payload"))).unwrap(),
             b"synthetic data"
         );
+    }
+}
+
+#[test]
+fn release_catalog_exposes_only_the_version_and_no_approval_argument() {
+    let tools = core::tools();
+    assert!(
+        !tools
+            .iter()
+            .any(|tool| tool["name"] == "simulate_round_trip")
+    );
+    for (name, install) in [("check_update", false), ("install_update", true)] {
+        let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+        assert_eq!(
+            tool["annotations"],
+            json!({
+                "readOnlyHint": !install,
+                "openWorldHint": true,
+                "destructiveHint": install
+            })
+        );
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["additionalProperties"], false);
+        if install {
+            assert_eq!(schema["properties"]["version"]["type"], "string");
+            assert_eq!(schema["required"], json!(["version"]));
+        } else {
+            assert_eq!(schema["required"], json!([]));
+        }
+    }
+    for args in [
+        json!({"version":"1.2.3","approved":true}),
+        json!({"version":123}),
+    ] {
+        assert!(core::execute("install_update", args, &core::Access::local()).is_err());
     }
 }
 #[test]

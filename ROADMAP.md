@@ -4,7 +4,7 @@ The device policy covers LTO-5 and later with one integrated implementation per 
 
 | Stage | Acceptance evidence |
 | --- | --- |
-| 0.1.0 · Software preview | The same commands work in egui, CLI and stdio MCP. Restore generated and local files and detect corruption. |
+| 0.1.0 · Software preview | The same commands work in egui, CLI and stdio MCP. Restore local files and detect corruption. Keep generated recovery fixtures in tests only. |
 | Read-only devices | Verify OS enumeration, stable selection, SCSI capabilities, write protection, filemarks, position and disconnect behavior. Start with the [LTO-6 SAS test](docs/RECOVERY.md). |
 | Independent interchange | Read independently created LTFS volumes from a write-protected cartridge. Rebuild a local catalog from media. Establish safe boundaries before enabling any physical writes. |
 | Verified writes | Use expendable media, explicit operator authorization, clean termination, capacity handling and independent reload on another OS. Validate hardware encryption and key recovery separately. |

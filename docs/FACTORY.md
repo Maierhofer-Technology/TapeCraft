@@ -6,15 +6,18 @@ This is the working agreement for AI-led development. A new session should be ab
 
 GitHub issues are the backlog. [BOARD.md](../memory/BOARD.md) points to at most three active outcomes. [ROADMAP.md](../ROADMAP.md) describes the sequence of capabilities. Add an immutable handoff to `memory/sessions/` per significant change. Keep durable tradeoffs in numbered [decisions](decisions/0001-workspace.md). When a new decision supersedes one, link both.
 
+The workspace has eight crates. Seven form the application and one contains test fixtures.
+
 | Component | Owner of behavior | It must not do |
 | --- | --- | --- |
 | tapecraft | Process mode, CLI JSON, exit status, startup authority | Interpret tape data |
 | tapecraft-core | Command IDs, fields, access checks, evidence and dispatch | Draw widgets or listen on a socket |
-| tapecraft-ui | Native egui shell, file selection, worker lifecycle and presentation | Open devices or implement archive policy |
+| tapecraft-ui | Native egui shell, preferences, file selection, workers and local update confirmation | Open devices or implement archive policy |
 | tapecraft-mcp | Bounded JSON-RPC messages, lifecycle and tool responses | Accept root changes from tool calls |
 | tapecraft-archive | Portable directory format, path checks, SHA-256, restore and rollback | Infer a physical verification from a filesystem read |
-| tapecraft-simulator | Synthetic input, disposable cartridge folder and byte comparison | Access hardware or operator data |
 | tapecraft-scsi | Read-only OS enumeration and LTO generation rules | Turn a model string into permission for I/O |
+| tapecraft-update | Stable release lookup, digest verification, macOS staging and replacement | Accept an arbitrary URL or installation path |
+| tapecraft-simulator | Test-only fixture for a temporary directory archive and byte comparison | Ship as a command or access hardware or operator data |
 
 Separate crates for LTFS, catalogs, transport encryption and recovery are warranted when each has an implemented contract and its own fixtures. A fresh clone must not need private submodules. Keep the workspace lockfile, shared package metadata and strict lints. Extract a crate into a second repository only when a second consumer needs an independent release cycle.
 
@@ -30,13 +33,17 @@ Separate crates for LTFS, catalogs, transport encryption and recovery are warran
 
 ## Command parity
 
-The desktop iterates the core catalog for its navigation and input fields. The JSON CLI and MCP enumerate the same schema. Dispatch validates exact parameter names and types. Each interface passes the request to the same executor. UI-only state includes navigation, dialog visibility and focus. A headless invocation acts on explicit paths, without silently attaching to an open desktop.
+The desktop, JSON CLI and MCP use the [same eight operations](AUTOMATION.md). Dispatch validates exact parameter names and types. The desktop starts with OS drive discovery enabled and online checks disabled. Its appearance and startup preferences are local. Headless invocations act on explicit arguments.
+
+The update commands share the executor. Only the desktop can authorize `install_update`, after local confirmation of the exact version. Exercise both headless transports offline by checking rejection of extra `check_update` arguments and installation without approval. Use local release fixtures to test version, asset identity, digest and rollback.
 
 A new command requires a stable identifier, effect classification, field types, GUI controls, a representative CLI/MCP round trip and an error case. The exhaustive action match in the parity test forces a fixture for each new action. Compare outcomes, resulting bytes and failure behavior. Keep the MCP root checks even if a future bridge shares a running application. Treat a change in persisted bytes or schema as an interoperability decision.
 
 ## Evidence and risk
 
-Inventory, generation tables, synthetic trials, filesystem reads and physical trials are distinct results. The first four are implemented today. A physical claim needs a dated test of the exact host OS, controller, transport, firmware, drive, medium, format, block size, operation and failure paths. Publish only a sanitized summary. Store no live backups, machine IDs, keys or serials. A successful write requires independent readback after unloading and reloading the medium. Never test a writer on a recovery original.
+The executor reports OS inventory, generation compatibility, filesystem checks or release information. Synthetic archive trials run only in tests. A physical claim needs a dated test of the exact host OS, controller, transport, firmware, drive, medium, format, block size, operation and failure paths. Publish only a sanitized summary. Store no live backups, machine IDs, keys or serials. A successful write requires independent readback after unloading and reloading the medium. Never test a writer on a recovery original.
+
+The updater uses system `curl` and the fixed GitHub latest-release endpoint. GitHub supplies both the ZIP and its SHA-256 digest. The package has no independent release signature. In-place replacement is limited to the installed Apple silicon app. Windows and Linux ship as source.
 
 ## Practices adopted and adapted
 

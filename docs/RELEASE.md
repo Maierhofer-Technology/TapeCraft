@@ -9,3 +9,15 @@
 7. Update the handoff. Keep the prior archive reader and compatibility record when changing file formats. Remove isolated build output after verification. Never remove an operator's data, shared caches or an active build.
 
 The initial binary distribution is for Apple silicon. Windows and Linux source builds and tests use the same Rust lockfile. No other OS installer is part of this preview.
+
+## Built-in updater
+
+The application queries the [latest stable release](https://docs.github.com/en/rest/releases/releases#get-the-latest-release). Use a tag of the form v1.2.3 and publish the exact ZIP name the packaging script produces. The metadata must advertise its SHA-256 digest. Check the installed application's `run check_update` after publication. The official repository and GitHub's HTTPS distribution are the trust boundary for this ad hoc build. A digest from the same channel cannot independently authenticate the publisher.
+
+On Apple silicon the operator approves a specific newer version locally. The installer checks the latest version again, uses bounded HTTPS requests, verifies the digest, extracts a restricted file set in Applications and checks version, architecture, bundle ID and code signature. An existing Apple signing team and a passing Gatekeeper assessment must be preserved. The replacement uses an atomic exchange and attempts rollback if the launch request fails. It cannot detect crashes after Launch Services accepts that request. Only the installed application can be replaced. The source-build workflow remains available on all platforms.
+
+With a freshly produced package, exercise the actual ZIP extractor, identity checks and code signature validation without replacing the running application.
+
+```sh
+TC_TEST_ZIP="$PWD/dist/TapeCraft-0.1.0-macos-arm64.zip" cargo test --locked -p tapecraft-update packaged_app_validation -- --ignored
+```

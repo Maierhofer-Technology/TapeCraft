@@ -1,10 +1,12 @@
-//! A disposable directory-backed cartridge. No device or system paths are input.
+//! Test-only directory-backed recovery fixture.
+#![cfg(test)]
+
 use std::fs;
 use tapecraft_archive::{Manifest, create, restore, verify};
 
 /// Exercise the production archive pipeline with deterministic synthetic input.
 /// A clean read after reopening and a byte-for-byte restore must both succeed.
-pub fn round_trip() -> Result<Manifest, String> {
+fn round_trip() -> Result<Manifest, String> {
     let dir = tempfile::Builder::new()
         .prefix("tapecraft-trial-")
         .tempdir()
@@ -41,4 +43,11 @@ pub fn round_trip() -> Result<Manifest, String> {
     }
     dir.close().map_err(|e| e.to_string())?;
     Ok(checked)
+}
+
+#[test]
+fn synthetic_files_survive_a_round_trip() {
+    let restored = round_trip().unwrap();
+    assert_eq!(restored.files.len(), 4);
+    assert!(restored.files.iter().any(|file| file.bytes == 0));
 }

@@ -1,18 +1,32 @@
 # TapeCraft
 
-An offline Rust and egui desktop for preparing and checking portable archives on macOS, Windows and Linux. The desktop, JSON command line and local MCP server run the same operations.
+TapeCraft is a Rust and egui desktop app for creating, checking and restoring portable archives. It runs on macOS, Windows and Linux. The desktop, JSON CLI and local MCP server share one command catalog.
 
-**0.1.0 is a hardware-free preview.** Try **Run simulation** to archive, verify and restore generated files in a temporary directory. To use your own files, choose **Create archive**, an existing source folder and a new destination. Keep a separate backup. The files are stored in the clear.
+By default the desktop checks the operating system for connected tape drives at startup. This reads device metadata only. You can use all archive operations offline without a drive.
 
-![The synthetic recovery workspace](docs/workspace.png)
+![TapeCraft desktop workspace](docs/workspace.png)
 
-## What works
+## Try a local restore
 
-- Copy, inspect, verify and restore [directory archives](crates/tapecraft-archive/README.md) on local storage. Ordinary files live under `data/`. Each archive has a versioned JSON manifest with SHA-256 digests.
-- Compare LTO-5 through LTO-10 and M8 generations. Discover candidates through the local operating system, without installing model-specific TapeCraft plugins.
-- Use the same folder operations on a volume already mounted by an external LTFS implementation, subject to that filesystem's capabilities. Test first with expendable media. A successful filesystem read can come from cache.
+1. Choose **Create archive**, an existing source folder and a new destination outside it. TapeCraft copies the files and verifies the archive.
+2. Use **Inspect archive** to review names and sizes, or **Verify archive** to read every file and compare SHA-256 digests.
+3. Choose **Restore files** and a new output folder. Compare the restored files with your originals.
+
+[Directory archives](crates/tapecraft-archive/README.md) store ordinary files in `data/` alongside `manifest.json`. **Files and names are unencrypted.** Keep a separate backup.
+
+## Tape support
+
+Compare LTO-5 through LTO-10 and M8 generations. Folder operations can also use an externally mounted LTFS volume, subject to its filesystem capabilities. Test with expendable media first. A successful filesystem read can come from cache.
 
 No raw tape access, formatting, encryption, or Veeam recovery is implemented. No physical drive, cartridge, or SAS adapter has been validated. [Recovery and hardware test plan](docs/RECOVERY.md).
+
+## Settings and updates
+
+Open **Settings** with `Cmd+,` on macOS or `Ctrl+,` on Windows and Linux. **General** controls appearance, interface scale and startup behavior. GitHub update checks at startup are off by default.
+
+![TapeCraft appearance and startup preferences](docs/settings.png)
+
+**Updates** checks the [latest stable release](https://github.com/Maierhofer-Technology/TapeCraft/releases/latest) using the system `curl`. In-place updates require the installed Apple silicon app and local confirmation of the exact version. TapeCraft verifies the ZIP against GitHub's SHA-256 digest. The digest and download share a source. There is no independent release signature. Windows and Linux are available as source builds.
 
 ## Build and try
 
@@ -20,7 +34,7 @@ Use stable Rust 1.95 or newer, a native compiler and the platform SDK. Linux dev
 
 ```sh
 cargo build --locked --release
-cargo run --locked --release -- run simulate_round_trip
+cargo run --locked --release -- run check_media '{"drive":6,"medium":"5"}'
 cargo run --locked --release
 ```
 
