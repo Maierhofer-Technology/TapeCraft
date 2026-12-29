@@ -1,4 +1,4 @@
-# TapeCraft 0.2.0
+# TapeCraft 0.1.1
 
 - **Set up adapter** checks PCI/PCIe SAS controllers, driver binding and the system tape inventory. A SCSI or RAID candidate remains unconfirmed without SAS evidence. External adapters can provide additional connection information.
 - The desktop, CLI and MCP share `diagnose_adapters`, including next steps, offline instructions and support links. Installation and approval stay with the operator and operating system.

@@ -1,4 +1,4 @@
-# 0003 · Generic SAS setup for 0.2.0
+# 0003 · Generic SAS setup for 0.1.1
 
 [Issue 1](https://github.com/Maierhofer-Technology/TapeCraft/issues/1) adds one read-only action across desktop, CLI and MCP. Review the [status contract](../../docs/ADAPTERS.md) and [automation examples](../../docs/AUTOMATION.md). The four boundaries are the PCI or external connection, the controller, its driver and the independent tape inventory.
 

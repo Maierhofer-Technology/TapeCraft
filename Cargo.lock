@@ -2840,7 +2840,7 @@ dependencies = [
 
 [[package]]
 name = "tapecraft"
-version = "0.2.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
  "tapecraft-core",
@@ -2851,7 +2851,7 @@ dependencies = [
 
 [[package]]
 name = "tapecraft-archive"
-version = "0.2.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2861,7 +2861,7 @@ dependencies = [
 
 [[package]]
 name = "tapecraft-core"
-version = "0.2.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2873,7 +2873,7 @@ dependencies = [
 
 [[package]]
 name = "tapecraft-mcp"
-version = "0.2.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
  "tapecraft-core",
@@ -2881,7 +2881,7 @@ dependencies = [
 
 [[package]]
 name = "tapecraft-scsi"
-version = "0.2.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2890,7 +2890,7 @@ dependencies = [
 
 [[package]]
 name = "tapecraft-simulator"
-version = "0.2.0"
+version = "0.1.1"
 dependencies = [
  "tapecraft-archive",
  "tempfile",
@@ -2898,7 +2898,7 @@ dependencies = [
 
 [[package]]
 name = "tapecraft-ui"
-version = "0.2.0"
+version = "0.1.1"
 dependencies = [
  "eframe",
  "image",
@@ -2911,7 +2911,7 @@ dependencies = [
 
 [[package]]
 name = "tapecraft-update"
-version = "0.2.0"
+version = "0.1.1"
 dependencies = [
  "rustix 1.1.7",
  "serde_json",

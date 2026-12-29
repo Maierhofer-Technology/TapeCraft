@@ -19,5 +19,5 @@ On Apple silicon the operator approves a specific newer version locally. The ins
 With a freshly produced package, exercise the actual ZIP extractor, identity checks and code signature validation without replacing the running application.
 
 ```sh
-TC_TEST_ZIP="$PWD/dist/TapeCraft-0.2.0-macos-arm64.zip" cargo test --locked -p tapecraft-update packaged_app_validation -- --ignored
+TC_TEST_ZIP="$PWD/dist/TapeCraft-0.1.1-macos-arm64.zip" cargo test --locked -p tapecraft-update packaged_app_validation -- --ignored
 ```
