@@ -33,7 +33,9 @@ Separate crates for LTFS, catalogs, transport encryption and recovery are warran
 
 ## Command parity
 
-The desktop, JSON CLI and MCP use the [same eight operations](AUTOMATION.md). Dispatch validates exact parameter names and types. The desktop starts with OS drive discovery enabled and online checks disabled. Its appearance and startup preferences are local. Headless invocations act on explicit arguments.
+The desktop, JSON CLI and MCP use the [same nine operations](AUTOMATION.md). Dispatch validates exact parameter names and types. The desktop starts with OS drive discovery enabled and online checks disabled. Its appearance and startup preferences are local. Headless invocations act on explicit arguments.
+
+The SCSI crate owns platform probes. The core owns status, instructions and approved support destinations. The desktop can open a support site only after a click. A generic PCI controller must be diagnosable without the vendor utility or Thunderbolt. An optional controller query requires an authenticated tool, bounded read-only arguments and a fixture proving the fallback on partial evidence.
 
 The update commands share the executor. Only the desktop can authorize `install_update`, after local confirmation of the exact version. Exercise both headless transports offline by checking rejection of extra `check_update` arguments and installation without approval. Use local release fixtures to test version, asset identity, digest and rollback.
 

@@ -1,8 +1,10 @@
 //! One operation catalog for the desktop, JSON CLI and MCP transports.
 mod paths;
+mod setup;
 pub use paths::Access;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+pub use setup::SUPPORT;
 use tapecraft_archive as archive;
 use tapecraft_scsi as scsi;
 
@@ -75,6 +77,7 @@ impl Spec {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     Discover,
+    Diagnose,
     Compatibility,
     Create,
     Inspect,
@@ -92,6 +95,13 @@ pub const COMMANDS: &[Spec] = &[
         name: "discover_drives",
         label: "Find drives",
         help: "List tape devices reported by the operating system. No media commands are sent.",
+        fields: &[],
+    },
+    Spec {
+        action: Diagnose,
+        name: "diagnose_adapters",
+        label: "Set up adapter",
+        help: "Check SAS controllers, drivers and the host tape inventory locally. Return setup guidance without installing software or opening a tape device.",
         fields: &[],
     },
     Spec {
@@ -219,6 +229,7 @@ pub fn execute(name: &str, args: Value, access: &Access) -> Result<Outcome, Stri
                 json!({"drives":drives,"physical_io":false}),
             )
         }
+        Diagnose => setup::diagnose(),
         Compatibility => {
             let drive = input.drive.ok_or("Choose a drive generation")?;
             let label = input.medium.ok_or("Choose a cartridge")?;

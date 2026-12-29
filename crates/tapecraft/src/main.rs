@@ -21,10 +21,8 @@ fn run(args: &[String]) -> Result<(), String> {
             let args = serde_json::from_str(rest.first().map_or("{}", String::as_str))
                 .map_err(|e| e.to_string())?;
             let out = core::execute(name, args, &Access::local())?;
-            println!(
-                "{}",
-                serde_json::to_string(&out).map_err(|e| e.to_string())?
-            );
+            // Serialize through the same JSON value as MCP structuredContent.
+            println!("{}", serde_json::json!(out));
         }
         [command, read_key, read, write_key, write]
             if command == "mcp"

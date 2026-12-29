@@ -61,7 +61,7 @@ fn desktop_registry_cli_and_mcp_agree_on_every_operation() {
         let args = |prefix: &str| {
             let archive = root.join(format!("{prefix}-archive"));
             match spec.action {
-                Action::Discover => json!({}),
+                Action::Discover | Action::Diagnose => json!({}),
                 Action::Compatibility => json!({"drive":7,"medium":"5"}),
                 Action::Create => json!({"source":src,"destination":archive}),
                 Action::Inspect | Action::Verify => json!({"archive":archive}),
@@ -94,7 +94,18 @@ fn desktop_registry_cli_and_mcp_agree_on_every_operation() {
         } else {
             assert!(cli.status.success(), "{}: {stderr}", spec.name);
             let data: Value = serde_json::from_slice(&cli.stdout).unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&cli.stdout).trim_end(),
+                data.to_string()
+            );
             assert!(data["summary"].is_string());
+            if spec.action == Action::Diagnose {
+                assert_eq!(data["evidence"], "adapter_inventory");
+                assert_eq!(data["details"]["physical_io"], false);
+                assert!(data["details"]["adapters"].is_array());
+                assert!(data["details"]["guide"]["driver"].is_string());
+                assert_eq!(data["details"]["platform"], std::env::consts::OS);
+            }
             expected.push(Ok(data));
         }
         batch.push(call(i + 2, spec.name, args("mcp")));
@@ -107,7 +118,10 @@ fn desktop_registry_cli_and_mcp_agree_on_every_operation() {
         assert_eq!(actual["id"], i + 2);
         assert_eq!(actual["result"]["isError"], data.is_err(), "{actual}");
         match data {
-            Ok(content) => assert_eq!(&actual["result"]["structuredContent"], content),
+            Ok(content) => {
+                assert_eq!(&actual["result"]["structuredContent"], content);
+                assert_eq!(actual["result"]["content"][0]["text"], content.to_string());
+            }
             Err(message) => assert_eq!(actual["result"]["content"][0]["text"], message.as_str()),
         }
     }
@@ -117,6 +131,36 @@ fn desktop_registry_cli_and_mcp_agree_on_every_operation() {
             b"synthetic data"
         );
     }
+}
+
+#[test]
+fn diagnosis_rejects_install_and_arbitrary_tool_arguments() {
+    let tools = core::tools();
+    let tool = tools
+        .iter()
+        .find(|t| t["name"] == "diagnose_adapters")
+        .unwrap();
+    assert_eq!(
+        tool["annotations"],
+        json!({"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false})
+    );
+    assert_eq!(
+        tool["inputSchema"],
+        json!({"type":"object","properties":{},"required":[],"additionalProperties":false})
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let args = json!({"install":true,"tool":"unexpected"});
+    let cli = binary()
+        .args(["run", "diagnose_adapters", &args.to_string()])
+        .output()
+        .unwrap();
+    assert!(!cli.status.success());
+    let replies = messages(dir.path(), &[init(), call(1, "diagnose_adapters", args)]);
+    assert_eq!(replies[1]["result"]["isError"], true);
+    let message = replies[1]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(message.contains("takes no arguments"));
+    assert!(String::from_utf8_lossy(&cli.stderr).contains(message));
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
 #[test]

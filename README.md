@@ -2,9 +2,9 @@
 
 TapeCraft is a Rust and egui desktop app for creating, checking and restoring portable archives. It runs on macOS, Windows and Linux. The desktop, JSON CLI and local MCP server share one command catalog.
 
-By default the desktop checks the operating system for connected tape drives at startup. This reads device metadata only. You can use all archive operations offline without a drive.
+By default the desktop checks for tape drives at startup. An empty inventory starts a local controller check in the background. Open **Set up adapter** to check an internal PCIe card or an external adapter, review driver guidance or prepare a system before connecting hardware. [Adapter setup and offline instructions](docs/ADAPTERS.md). Archive operations remain available without a drive.
 
-![TapeCraft desktop workspace](docs/workspace.png)
+![TapeCraft 0.1 desktop workspace](docs/workspace.png)
 
 ## Try a local restore
 
@@ -18,7 +18,7 @@ By default the desktop checks the operating system for connected tape drives at 
 
 Compare LTO-5 through LTO-10 and M8 generations. Folder operations can also use an externally mounted LTFS volume, subject to its filesystem capabilities. Test with expendable media first. A successful filesystem read can come from cache.
 
-No raw tape access, formatting, encryption, or Veeam recovery is implemented. No physical drive, cartridge, or SAS adapter has been validated. [Recovery and hardware test plan](docs/RECOVERY.md).
+No raw tape access, formatting, encryption, or Veeam recovery is implemented. Controller detection cannot establish physical drive or media support. [Recovery and hardware test plan](docs/RECOVERY.md).
 
 ## Settings and updates
 
@@ -34,6 +34,7 @@ Use stable Rust 1.95 or newer, a native compiler and the platform SDK. Linux dev
 
 ```sh
 cargo build --locked --release
+cargo run --locked --release -- run diagnose_adapters
 cargo run --locked --release -- run check_media '{"drive":6,"medium":"5"}'
 cargo run --locked --release
 ```

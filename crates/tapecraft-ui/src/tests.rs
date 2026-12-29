@@ -137,3 +137,76 @@ fn real_workspaces_survive_compact_layout_and_session_switches() {
     }
     assert!(desktop.settings.is_open());
 }
+
+#[test]
+fn setup_uses_the_registered_worker_and_rescans_without_stale_results() {
+    let ctx = Context::default();
+    let mut desktop = ui_fixture(&ctx);
+    click(&ctx, &mut desktop, "Set up adapter…");
+    let tab = &mut desktop.tabs[0];
+    assert_eq!(tab.active, Action::Diagnose);
+    assert_eq!(spec(tab.active).name, "diagnose_adapters");
+    let result = tab
+        .setup_job
+        .take()
+        .unwrap()
+        .recv_timeout(std::time::Duration::from_secs(65))
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.evidence, "adapter_inventory");
+    let headline = result.summary.clone();
+    let cli = core::execute("diagnose_adapters", json!({}), &core::Access::local()).unwrap();
+    assert_eq!(result.details, cli.details);
+    tab.inventory = Some(Ok(result));
+    let full = vec2(1100., 700.);
+    let fields = frame(&ctx, &mut desktop, vec![], full);
+    assert!(fields.iter().any(|(s, _)| s == &headline));
+    let control = |name: &str| fields.iter().find(|(s, _)| s == name).unwrap().1;
+    assert!(control("Check again").x < full.x - 50.);
+    assert_eq!(control("Check again").y, control("Refresh drives").y);
+    click(&ctx, &mut desktop, "Check again");
+    assert!(desktop.tabs[0].inventory.is_none());
+    assert!(desktop.tabs[0].setup_job.is_some());
+    click(&ctx, &mut desktop, "Create archive");
+    assert_eq!(desktop.tabs[0].active, Action::Create);
+    let response = desktop.tabs[0]
+        .setup_job
+        .take()
+        .unwrap()
+        .recv_timeout(std::time::Duration::from_secs(65))
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.evidence, "adapter_inventory");
+}
+
+#[test]
+fn guide_remains_available_before_connecting_a_card() {
+    let ctx = Context::default();
+    let mut desktop = ui_fixture(&ctx);
+    let tab = &mut desktop.tabs[0];
+    tab.active = Action::Diagnose;
+    tab.inventory = Some(Ok(Outcome {
+        summary: "No SAS controller detected".into(),
+        evidence: "adapter_inventory",
+        details: json!({"adapters":[],"drives":[],"adapter_count":0,"drive_count":0,
+            "instruction":"Check the card","guide":{"pci":"Check the slot","driver":"Check the OS driver"}}),
+    }));
+    for width in [1100., 780., 390.] {
+        let fields = frame(&ctx, &mut desktop, vec![], vec2(width, 700.));
+        for label in [
+            "Check again",
+            "Refresh drives",
+            "Connection guide",
+            "No SAS controller detected",
+        ] {
+            let pt = fields.iter().find(|(s, _)| s == label).unwrap().1;
+            assert!(pt.x > 0. && pt.x < width, "{label} at {pt:?} in {width}");
+        }
+    }
+    let size = vec2(1100., 700.);
+    frame(&ctx, &mut desktop, vec![], size);
+    click(&ctx, &mut desktop, "Internal PCIe card");
+    let fields = frame(&ctx, &mut desktop, vec![], size);
+    assert!(fields.iter().any(|(s, _)| s == "Check the slot"));
+    assert!(desktop.tabs[0].setup_job.is_none());
+}

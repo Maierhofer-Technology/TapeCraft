@@ -2,6 +2,7 @@
 mod archive;
 mod chrome;
 mod settings;
+mod setup;
 mod updates;
 use archive::Form;
 use eframe::egui::*;
@@ -100,7 +101,6 @@ pub fn run() -> Result<(), String> {
             let logo = ctx.load_texture("TapeCraft", image, TextureOptions::LINEAR);
             let mut desktop = Desktop::new(logo);
             desktop.settings.apply(ctx);
-            desktop.startup(ctx);
             #[cfg(feature = "preview")]
             if let Ok(page) = std::env::var("TAPECRAFT_PREVIEW_SETTINGS") {
                 if page != "dark" {
@@ -108,7 +108,17 @@ pub fn run() -> Result<(), String> {
                 }
                 if matches!(page.as_str(), "general" | "updates") {
                     desktop.settings.open(page == "updates");
+                } else if page == "setup" || page == "setup-dark" {
+                    if page == "setup-dark" {
+                        ctx.set_theme(Theme::Dark);
+                    }
+                    desktop.tabs[0].active = Action::Diagnose;
                 }
+            }
+            if desktop.tabs[0].active == Action::Diagnose {
+                desktop.tabs[0].check_adapters(ctx);
+            } else {
+                desktop.startup(ctx);
             }
             Ok(Box::new(desktop))
         }),
@@ -151,6 +161,7 @@ struct Tab {
     job: Option<Receiver<Job>>,
     outcome: Option<Job>,
     inventory: Option<Job>,
+    setup_job: Option<Receiver<Job>>,
     selected: Option<usize>,
 }
 impl Default for Tab {
@@ -161,6 +172,7 @@ impl Default for Tab {
             job: None,
             outcome: None,
             inventory: None,
+            setup_job: None,
             selected: None,
         }
     }
@@ -178,8 +190,15 @@ impl Tab {
         if self.job.is_some() {
             return;
         }
+        if self.active == Action::Diagnose {
+            self.check_adapters(ctx);
+            return;
+        }
         self.outcome = None;
         if self.active == Action::Discover {
+            if self.setup_job.is_some() {
+                return;
+            }
             self.inventory = None;
             self.selected = None;
         }
@@ -191,9 +210,16 @@ impl Tab {
         ));
     }
     fn poll(&mut self, ctx: &Context) {
+        if let Some(result) = poll(&mut self.setup_job, ctx) {
+            self.selected = None;
+            self.inventory = Some(result);
+        }
         if let Some(out) = poll(&mut self.job, ctx) {
             if self.active == Action::Discover {
                 self.inventory = Some(out);
+                if self.drives().is_empty() {
+                    self.check_adapters(ctx);
+                }
             } else {
                 if out.is_ok() && self.active == Action::Create {
                     self.form.archive = self.form.destination.clone();
@@ -220,6 +246,10 @@ impl Tab {
             .unwrap_or("Choose drive")
     }
     fn workspace(&mut self, ui: &mut Ui) {
+        if self.active == Action::Diagnose {
+            self.setup(ui);
+            return;
+        }
         if self.active == Action::Discover {
             self.home(ui);
             return;
@@ -295,7 +325,9 @@ impl Desktop {
         }
     }
     fn busy(&self) -> bool {
-        self.tabs.iter().any(|t| t.job.is_some())
+        self.tabs
+            .iter()
+            .any(|t| t.job.is_some() || t.setup_job.is_some())
     }
     fn draw(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();

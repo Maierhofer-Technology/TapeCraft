@@ -2,23 +2,17 @@ use super::Drive;
 
 #[cfg(target_os = "macos")]
 pub(super) fn discover() -> Result<Vec<Drive>, String> {
-    let output = std::process::Command::new("/usr/sbin/ioreg")
-        .args([
-            "-r",
-            "-k",
-            "Peripheral Device Type",
-            "-d",
-            "1",
-            "-l",
-            "-w",
-            "0",
-        ])
-        .output()
-        .map_err(|_| "Cannot run ioreg.")?;
-    if !output.status.success() {
-        return Err("Cannot read the macOS I/O Registry.".into());
-    }
-    Ok(parse(&String::from_utf8_lossy(&output.stdout)))
+    let output = super::adapters::output(std::process::Command::new("/usr/sbin/ioreg").args([
+        "-r",
+        "-k",
+        "Peripheral Device Type",
+        "-d",
+        "1",
+        "-l",
+        "-w",
+        "0",
+    ]))?;
+    Ok(parse(&String::from_utf8_lossy(&output)))
 }
 
 // Property names are defined in the macOS SDK's SCSICmds_INQUIRY_Definitions.h.

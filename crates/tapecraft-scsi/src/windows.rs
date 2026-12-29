@@ -2,19 +2,18 @@ use super::Drive;
 
 #[cfg(windows)]
 pub(super) fn discover() -> Result<Vec<Drive>, String> {
-    use std::{os::windows::process::CommandExt, path::PathBuf, process::Command};
+    use std::{path::PathBuf, process::Command};
 
     // /enum-devices is available since Windows 10 version 1903.
     let system = PathBuf::from(std::env::var_os("SystemRoot").ok_or("SystemRoot is missing.")?);
-    let output = Command::new(system.join(r"System32\pnputil.exe"))
-        .args(["/enum-devices", "/connected", "/class", "TapeDrive"])
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        .output()
-        .map_err(|_| "Cannot run PnPUtil.")?;
-    if !output.status.success() {
-        return Err("Cannot enumerate connected Windows tape devices.".into());
-    }
-    Ok(parse(&output.stdout))
+    let output =
+        super::adapters::output(Command::new(system.join(r"System32\pnputil.exe")).args([
+            "/enum-devices",
+            "/connected",
+            "/class",
+            "TapeDrive",
+        ]))?;
+    Ok(parse(&output))
 }
 
 fn parse(bytes: &[u8]) -> Vec<Drive> {

@@ -135,7 +135,11 @@ impl Tab {
                     ui,
                     tile_width,
                     Action::Discover,
-                    "Refresh drives",
+                    if self.setup_job.is_some() {
+                        "Checking…"
+                    } else {
+                        "Refresh drives"
+                    },
                     "Find connected drives",
                 ) {
                     self.start(ui.ctx());
@@ -173,6 +177,10 @@ impl Tab {
             });
         });
         let (heading, help) = match &self.inventory {
+            _ if self.setup_job.is_some() => (
+                "Checking connections…",
+                "Reading adapter, driver and tape device information.",
+            ),
             _ if self.job.is_some() => (
                 "Searching for drives…",
                 "Reading the operating system inventory.",
@@ -182,9 +190,13 @@ impl Tab {
                 "Connect a tape drive and select Refresh drives.",
             ),
             Some(Err(e)) => ("Could not read the drive inventory", e.as_str()),
+            Some(Ok(out)) if out.details["drive_error"].is_string() => (
+                "Drive inventory unavailable",
+                "Open adapter setup to review the system response.",
+            ),
             Some(Ok(_)) => (
                 "No tape drives detected",
-                "Check the connection and the system driver, then select Refresh drives.",
+                "Check adapter setup below, or connect a drive and refresh.",
             ),
         };
         if self.drives().is_empty() {
@@ -256,6 +268,10 @@ impl Tab {
             ui,
             "Read-only inventory   ·   Direct tape access is unavailable in this version.",
         ));
+        if self.drives().is_empty() && self.job.is_none() {
+            ui.add_space(12.);
+            self.adapter_card(ui);
+        }
     }
 }
 
@@ -330,7 +346,7 @@ impl Desktop {
                 if ui.button(item.label).clicked() {
                     ui.close();
                     tab.select(item.action);
-                    if item.action == Action::Discover {
+                    if matches!(item.action, Action::Discover | Action::Diagnose) {
                         tab.start(ui.ctx());
                     }
                 }
@@ -587,6 +603,9 @@ impl Desktop {
                             }
                             if r.clicked() {
                                 tab.select(item.action);
+                                if item.action == Action::Diagnose {
+                                    tab.check_adapters(ui.ctx());
+                                }
                             }
                         }
                     });

@@ -9,6 +9,7 @@ TC=/Applications/TapeCraft.app/Contents/MacOS/tapecraft
 "$TC" --version
 "$TC" commands
 "$TC" run discover_drives
+"$TC" run diagnose_adapters
 "$TC" run check_media '{"drive":6,"medium":"5"}'
 ```
 
@@ -17,6 +18,7 @@ On Linux use the built `tapecraft` executable. On Windows use `tapecraft.exe`. T
 | Tool and CLI command | Arguments | Effect and result |
 | --- | --- | --- |
 | discover_drives | none | Local OS inventory only. A model hint can be unknown. IDs may change on reconnect. |
+| diagnose_adapters | none | Local adapter status, driver evidence, separate tape inventory and [setup guidance](ADAPTERS.md). No installation, authorization or browser action. |
 | check_media | drive as integer 5–10, medium as string 5–10 or M8 | Theoretical read and write compatibility |
 | create_archive | source, destination | Copies a source folder to a new unencrypted archive and verifies the filesystem readback |
 | inspect_archive | archive | Reads metadata and checks tree and lengths, without a content digest check |
@@ -26,6 +28,16 @@ On Linux use the built `tapecraft` executable. On Windows use `tapecraft.exe`. T
 | install_update | version as a string | Requires desktop confirmation for this version. CLI and MCP return an error before any download. |
 
 Use absolute folder paths. A destination must be new with a writable, existing parent outside the input tree. Results preview up to 50 files. The manifest on disk has the full list. Verification reads the entire file set.
+
+## Diagnosing a controller
+
+The desktop runs this same request from **Set up adapter** and after an empty or failed drive search. Send it after MCP initialization.
+
+```json
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"diagnose_adapters","arguments":{}}}
+```
+
+Read `structuredContent` exactly like the CLI JSON. The evidence label is `adapter_inventory`. Inspect `details.status`, `instruction`, `adapters[]` and `guide`. Each adapter includes its own binding, source, status, next step and optional model, speed and version information. `drive_count` and `drives` apply to the entire host. A null count and corresponding `adapter_error` or `drive_error` indicate an unavailable check. Zero means the check returned no matching entries. Each list shows up to 64 entries. Check `truncated` before assuming completeness. Device metadata may be private. No tape commands are sent. Optional signed controller diagnostics are described in the [guide](ADAPTERS.md).
 
 ## Local archive workflow
 

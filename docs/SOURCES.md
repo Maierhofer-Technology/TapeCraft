@@ -8,8 +8,13 @@ An observer may use public specifications, conformance documents and permitted b
 
 ## Evidence register
 
+Adapter setup review, 2026-12-29. Public PCI classes, OS inventory interfaces, vendor installation instructions and permitted black-box status observations inform the probes. Synthetic examples include PCI class `0107` with no tape target, an unbound SCSI candidate and two cards with the same IDs. No manufacturer's source code, driver binaries, protocol traces or live inventories are part of the project.
+
 | Source | Scope |
 | --- | --- |
+| [PCI-SIG class codes](https://pcisig.com/PCIConventional/ECN/Base/SATAClassCode), [PCI identifiers](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/identifiers-for-pci-devices), [Windows PnP status](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-pnpentity) | PCI class and per-device driver evidence. |
+| [Linux PCI sysfs](https://docs.kernel.org/PCI/sysfs-pci.html), [sysfs rules](https://docs.kernel.org/admin-guide/sysfs-rules.html), [Thunderbolt authorization](https://docs.kernel.org/admin-guide/thunderbolt.html) | Device classes, binding links and optional bridge metadata. |
+| [Apple driver extensions](https://developer.apple.com/documentation/systemextensions/installing-system-extensions-and-drivers), macOS `ioreg`, `system_profiler` and `systemextensionsctl` manuals, [ATTO support](https://www.atto.com/support/software-downloads/) | Driver binding, version and optional signed, local SAS PHY status. Absence of a drive provides no cable evidence. |
 | [LTO Program compatibility](https://www.lto.org/lto-generation-compatibility/) and [IBM M8](https://www.ibm.com/docs/en/ts4500-tape-library?topic=media-lto-type-m-cartridge-m8) | Generation matrix, limited to 5–10 and M8. An observed name can be ambiguous. |
 | [Linux SCSI](https://docs.kernel.org/scsi/scsi.html), [Microsoft PnPUtil](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax), macOS SDK SCSICmds_INQUIRY_Definitions.h and ioreg manual | OS inventory only. All parser fixtures are synthetic. |
 | [SNIA LTFS format, ISO/IEC 20919](https://www.snia.org/tech_activities/standards/curr_standards/ltfs) | Future independent format work. Current archive v1 is a directory convention. |

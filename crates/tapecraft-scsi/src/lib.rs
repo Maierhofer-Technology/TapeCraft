@@ -2,6 +2,7 @@
 //! tape device, checks a loaded cartridge, or submits SCSI commands.
 
 use serde::{Deserialize, Serialize};
+pub mod adapters;
 
 #[cfg(any(target_os = "linux", all(test, not(windows))))]
 mod linux;
