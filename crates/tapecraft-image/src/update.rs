@@ -151,14 +151,30 @@ fn prepare(
         .drain(..)
         .map(|e| (e.path.clone(), e))
         .collect();
+    // §9.2.3 permits a zero sentinel after the contiguous range is
+    // exhausted. Only then (or at u64::MAX) search for holes, once.
     let mut next = index.highest_uid;
+    let needed = batch.dirs.len() + batch.files.len() + change.item_path.split('/').count();
+    let assigned = (next == 0 || next.checked_add(needed as u64).is_none()).then(|| {
+        tree.values()
+            .map(|e| e.uid)
+            .collect::<std::collections::HashSet<_>>()
+    });
+    let mut hole = 1u64;
     let mut alloc = || -> Result<u64> {
-        if next == 0 {
-            return Err("LTFS file UID space exhausted.".into());
+        if next == 0 || next == u64::MAX {
+            next = 0;
+            let used = assigned.as_ref().ok_or("LTFS file UID space exhausted.")?;
+            loop {
+                hole = hole
+                    .checked_add(1)
+                    .ok_or("LTFS file UID space exhausted.")?;
+                if !used.contains(&hole) {
+                    return Ok(hole);
+                }
+            }
         }
-        next = next
-            .checked_add(1)
-            .ok_or("LTFS file UID space exhausted.")?;
+        next += 1;
         Ok(next)
     };
     let time = &index.update_time;
@@ -185,9 +201,18 @@ fn prepare(
         return Err("LTFS destination already exists.".into());
     }
 
+    let touch_parent = |tree: &mut BTreeMap<String, Entry>, target: &str| -> Result<()> {
+        let dir = tree.get_mut(parent(target)).ok_or("Missing LTFS parent.")?;
+        if dir.readonly {
+            return Err("Read-only LTFS parent.".into());
+        }
+        // §9.2.6 distinguishes directory membership from xattr or readonly changes.
+        dir.modify_time.clone_from(time);
+        Ok(())
+    };
     for target in [item, change.new_path]
         .into_iter()
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && change.kind != "replace")
     {
         let mut prefix = String::new();
         for part in parent(target).split('/').filter(|s| !s.is_empty()) {
@@ -196,21 +221,14 @@ fn prepare(
                 if change.kind != "append" {
                     return Err("LTFS parent folder does not exist.".into());
                 }
-                if tree[parent(&prefix)].readonly {
-                    return Err("Read-only LTFS parent.".into());
-                }
+                touch_parent(&mut tree, &prefix)?;
                 tree.insert(prefix.clone(), folder(prefix.clone(), alloc()?));
             }
             if !tree[&prefix].directory {
                 return Err("LTFS path descends through a file.".into());
             }
         }
-        let dir = tree.get_mut(parent(target)).ok_or("Missing LTFS parent.")?;
-        if dir.readonly {
-            return Err("Read-only LTFS parent.".into());
-        }
-        dir.modify_time.clone_from(time);
-        dir.change_time.clone_from(time);
+        touch_parent(&mut tree, target)?;
     }
     if change.kind == "delete" {
         tree.retain(|p, _| !under(p, item));
@@ -227,9 +245,6 @@ fn prepare(
         for path in moved {
             let mut e = tree.remove(&path).unwrap();
             e.path = format!("{to}{}", &path[item.len()..]);
-            if path == item {
-                e.change_time.clone_from(time);
-            }
             tree.insert(e.path.clone(), e);
         }
     }
@@ -284,7 +299,16 @@ fn prepare(
         }
     }
     index.entries = tree.into_values().collect();
-    index.highest_uid = next;
+    index.highest_uid = if next == 0 {
+        0
+    } else {
+        index
+            .entries
+            .iter()
+            .map(|e| e.uid)
+            .max()
+            .ok_or("Missing LTFS root.")?
+    };
     unique_paths(index)?;
     Ok(pos)
 }
@@ -527,7 +551,7 @@ fn attach(into: &mut Value, details: Value) {
 }
 
 pub fn create(source: &Path, id: &str, name: &str, dest: &Path) -> Result<Value> {
-    create_version(source, id, name, dest, "2.4.0")
+    create_version(source, id, name, dest, XML_VERSIONS[0])
 }
 
 /// Select the minimum XML format for a fresh offline volume. Keep the label
@@ -539,7 +563,7 @@ pub fn create_version(
     dest: &Path,
     version: &str,
 ) -> Result<Value> {
-    if !matches!(version, "2.4.0" | "2.5.0") {
+    if !XML_VERSIONS.contains(&version) {
         return Err("Choose LTFS XML version 2.4.0 or 2.5.0.".into());
     }
     tapecraft_ltfs::validate_volume(id, name)?;
@@ -585,14 +609,29 @@ pub(super) fn verify_history(volume: &mut Volume) -> Result<usize> {
     let mut budget = archive::tape::MAX_BYTES;
     for state in volume.states.values() {
         for e in &state.entries {
-            if let Some(a) = e.xattrs.iter().find(|a| a.key == HASH) {
-                let key = serde_json::to_vec(&(e.length, &e.extents, &a.value)).map_err(error)?;
-                if seen.insert(Sha256::digest(&key)) {
-                    budget = budget
-                        .checked_sub(e.length)
-                        .ok_or("Verification exceeds 10 TB.")?;
-                    extract(&mut volume.parts, e, None)?;
-                }
+            let mut hashes = verified_hashes(e).peekable();
+            if hashes.peek().is_none() {
+                continue;
+            }
+            let layout = Sha256::new()
+                .chain_update(serde_json::to_vec(&(e.length, &e.extents)).map_err(error)?);
+            let previous = seen.len();
+            for attr in hashes {
+                seen.insert(
+                    layout
+                        .clone()
+                        .chain_update(attr.key.as_bytes())
+                        .chain_update(attr.value.to_ascii_lowercase())
+                        .finalize(),
+                );
+            }
+            // A new algorithm or conflicting value on the same mapping
+            // requires a recheck. Stream the bytes once for all comparisons.
+            if seen.len() != previous {
+                budget = budget
+                    .checked_sub(e.length)
+                    .ok_or("Verification exceeds 10 TB.")?;
+                extract(&mut volume.parts, e, None)?;
             }
         }
     }

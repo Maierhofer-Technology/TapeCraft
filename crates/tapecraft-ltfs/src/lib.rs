@@ -75,13 +75,12 @@ pub fn inspect(xml: &[u8]) -> Result<Index, String> {
         "ltfsindex" => (),
         _ => return Err("Expected an LTFS Full Index.".into()),
     }
-    if !attrs
+    let version = attrs
         .iter()
-        .any(|a| a.name.local_name == "version" && a.value == "2.5.0")
-    {
-        return Err("Expected LTFS index version 2.5.0.".into());
-    }
-    scan.index.version = "2.5.0".into();
+        .find(|a| a.name.local_name == "version" && a.name.namespace.is_none())
+        .ok_or("Missing LTFS version.")?;
+    standard::check_index_version(&version.value, None, &version.value)?;
+    scan.index.version.clone_from(&version.value);
     while let Some((tag, _)) = scan.child()? {
         match tag.as_str() {
             "generationnumber" if scan.index.generation == 0 => {
@@ -311,6 +310,10 @@ mod tests {
         );
         let index = inspect(xml.as_bytes()).unwrap();
         assert_eq!(index.version, "2.5.0");
+        for version in ["2.2.0", "2.3.0", "2.4.0"] {
+            let xml = full("").replace("2.5.0", version);
+            assert_eq!(inspect(xml.as_bytes()).unwrap().version, version);
+        }
         assert_eq!(index.volume_name, "Example");
         assert_eq!(
             (index.generation, index.directory_count, index.file_count),

@@ -92,9 +92,7 @@ pub fn restore_spanned(root: &Path, item: &str, dest: &Path) -> Result<Value> {
         if e.open_for_write {
             return Err("Cannot restore an unfinished segment.".into());
         }
-        if e.xattrs.iter().any(|a| a.key == HASH) {
-            verified += 1;
-        }
+        verified += verified_hashes(e).count();
         hashes.push(extract(&mut volume.parts, e, Some(&mut file))?);
     }
     file.sync_all().map_err(error)?;

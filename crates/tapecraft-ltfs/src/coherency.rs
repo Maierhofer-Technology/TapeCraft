@@ -6,6 +6,7 @@
 //! TapeCraft applies a narrower safety policy to a proposed append.
 
 pub mod host;
+pub mod refresh;
 
 const CLIENT_BYTES: usize = 43;
 const MIB: u64 = 1 << 20;

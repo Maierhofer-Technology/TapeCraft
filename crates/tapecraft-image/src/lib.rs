@@ -10,7 +10,7 @@ mod update;
 use history::{Volume, partition, unique_paths};
 use records::{NAMES, Partition};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -18,8 +18,24 @@ use tapecraft_archive::{self as archive, Output};
 use tapecraft_ltfs::{BLOCK, standard::*};
 pub use update::{Change, apply, create, create_version, plan};
 
+/// XML targets for new offline volume pairs, default first.
+pub const XML_VERSIONS: [&str; 2] = ["2.4.0", "2.5.0"];
+
 type Result<T> = std::result::Result<T, String>;
 const HASH: &str = "ltfs.hash.sha256sum";
+const SHA512: &str = "ltfs.hash.sha512sum";
+const CRC32: &str = "ltfs.hash.crc32sum";
+const SHA1: &str = "ltfs.hash.sha1sum";
+const MD5: &str = "ltfs.hash.md5sum";
+
+/// Annex F.3 attributes that extraction actually compares to the logical
+/// file contents. These are stored checksums, never authentication.
+fn verified_hashes(e: &Entry) -> impl Iterator<Item = &Xattr> {
+    e.xattrs
+        .iter()
+        .filter(|a| matches!(a.key.as_str(), HASH | SHA512 | CRC32 | SHA1 | MD5))
+}
+
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -131,16 +147,42 @@ fn ensure_space(parent: &Path, required: u64) -> Result<()> {
 struct Checked<'a> {
     file: Option<&'a mut File>,
     hash: Sha256,
+    sha512: Option<(Sha512, &'a [u8])>,
+    crc32: Option<(crc32fast::Hasher, &'a [u8])>,
+    sha1: Option<(sha1::Sha1, &'a [u8])>,
+    md5: Option<(md5::Md5, &'a [u8])>,
 }
 
 impl Checked<'_> {
+    fn absorb(&mut self, bytes: &[u8]) {
+        self.hash.update(bytes);
+        if let Some((hash, _)) = &mut self.sha512 {
+            hash.update(bytes);
+        }
+        if let Some((hash, _)) = &mut self.crc32 {
+            hash.update(bytes);
+        }
+        if let Some((hash, _)) = &mut self.sha1 {
+            hash.update(bytes);
+        }
+        if let Some((hash, _)) = &mut self.md5 {
+            hash.update(bytes);
+        }
+    }
+
     fn hole(&mut self, n: u64) -> Result<()> {
         use io::{Seek, SeekFrom};
         if n > 0 {
             if let Some(f) = &mut self.file {
                 f.seek(SeekFrom::Current(n as i64)).map_err(error)?;
             }
-            io::copy(&mut io::repeat(0).take(n), &mut self.hash).map_err(error)?;
+            const ZEROS: &[u8] = &[0; 8192];
+            let mut left = n;
+            while left != 0 {
+                let count = left.min(ZEROS.len() as u64);
+                self.absorb(&ZEROS[..count as usize]);
+                left -= count;
+            }
         }
         Ok(())
     }
@@ -151,7 +193,7 @@ impl Write for Checked<'_> {
         if let Some(f) = &mut self.file {
             f.write_all(bytes)?;
         }
-        self.hash.update(bytes);
+        self.absorb(bytes);
         Ok(bytes.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -163,14 +205,24 @@ impl Write for Checked<'_> {
 }
 
 /// Seek over holes and hash their logical zeros. Readback of the destination
-/// is independent of any SHA-256 attribute recorded by the producer.
+/// always uses SHA-256, independently of the attributes supplied by the producer.
 fn extract(parts: &mut [Partition; 2], e: &Entry, file: Option<&mut File>) -> Result<String> {
     if e.directory || e.symlink.is_some() || e.length > archive::tape::MAX_BYTES {
         return Err("Select a regular file within the extraction limit.".into());
     }
+    let expected = |name: &str| {
+        e.xattrs
+            .iter()
+            .find(|a| a.key == name)
+            .map(|a| a.value.as_slice())
+    };
     let mut checked = Checked {
         file,
         hash: Sha256::new(),
+        sha512: expected(SHA512).map(|v| (Sha512::new(), v)),
+        crc32: expected(CRC32).map(|v| (crc32fast::Hasher::new(), v)),
+        sha1: expected(SHA1).map(|v| (sha1::Sha1::new(), v)),
+        md5: expected(MD5).map(|v| (md5::Md5::new(), v)),
     };
     let mut pos = 0;
     for ext in &e.extents {
@@ -196,10 +248,30 @@ fn extract(parts: &mut [Partition; 2], e: &Entry, file: Option<&mut File>) -> Re
         f.set_len(end).map_err(error)?;
     }
     let sha = format!("{:x}", checked.hash.finalize());
-    if let Some(expected) = e.xattrs.iter().find(|a| a.key == HASH)
-        && !expected.value.eq_ignore_ascii_case(sha.as_bytes())
+    if let Some(value) = expected(HASH)
+        && !value.eq_ignore_ascii_case(sha.as_bytes())
     {
         return Err(format!("LTFS SHA-256 mismatch for {}.", e.path));
+    }
+    if let Some((hash, value)) = checked.sha512
+        && !value.eq_ignore_ascii_case(format!("{:x}", hash.finalize()).as_bytes())
+    {
+        return Err(format!("LTFS SHA-512 mismatch for {}.", e.path));
+    }
+    if let Some((hash, value)) = checked.crc32
+        && !value.eq_ignore_ascii_case(format!("{:08x}", hash.finalize()).as_bytes())
+    {
+        return Err(format!("LTFS CRC-32 mismatch for {}.", e.path));
+    }
+    if let Some((hash, value)) = checked.sha1
+        && !value.eq_ignore_ascii_case(format!("{:x}", hash.finalize()).as_bytes())
+    {
+        return Err(format!("LTFS SHA-1 mismatch for {}.", e.path));
+    }
+    if let Some((hash, value)) = checked.md5
+        && !value.eq_ignore_ascii_case(format!("{:x}", hash.finalize()).as_bytes())
+    {
+        return Err(format!("LTFS MD5 mismatch for {}.", e.path));
     }
     Ok(sha)
 }
@@ -236,9 +308,7 @@ pub fn restore(root: &Path, generation: Option<u64>, item: &str, dest: &Path) ->
         if !e.directory {
             count += 1;
         }
-        if e.xattrs.iter().any(|a| a.key == HASH) {
-            checks += 1;
-        }
+        checks += verified_hashes(e).count();
     }
     ensure_space(dest.parent().ok_or("Missing destination parent.")?, total)?;
     let mut output = Output::begin(&volume.root, dest)?;
