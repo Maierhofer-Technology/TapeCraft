@@ -263,7 +263,8 @@ fn create_uses_a_folder_source_and_keeps_physical_write_inputs_separate() {
     assert_eq!(
         tab.take_request(),
         Some(json!({
-            "source":"source folder","volume_id":"ARC001","volume_name":"Photos","destination":destination
+            "source":"source folder","volume_id":"ARC001","volume_name":"Photos",
+            "xml_version":"2.4.0","destination":destination
         }))
     );
     tab.outcome = Some(history());
@@ -304,6 +305,49 @@ fn visible(ctx: &Context, desktop: &mut Desktop, expected: &[&str]) {
             "Missing {label} in {labels:?}"
         );
     }
+}
+
+#[test]
+fn create_xml_version_choice_is_local_and_controls_verified_partitions() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("tree");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("data"), b"version test").unwrap();
+    let ctx = Context::default();
+    let mut desktop = ui_fixture(&ctx);
+    let tab = &mut desktop.tabs[0];
+    tab.select(Action::CreateLtfs);
+    tab.form.ltfs.create_source = src.to_str().unwrap().into();
+    tab.form.volume_id = "ARC001".into();
+    tab.form.volume_name = "Album".into();
+    for width in [1100., 780., 390.] {
+        let labels = frame(&ctx, &mut desktop, vec![], vec2(width, 1000.));
+        for label in ["LTFS XML version", "2.4.0", "2.5.0"] {
+            assert!(labels.iter().any(|(s, p)| s == label && p.x < width));
+        }
+    }
+    assert_eq!(desktop.tabs[0].arguments().unwrap()["xml_version"], "2.4.0");
+    for version in ["2.5.0", "2.4.0"] {
+        press(&ctx, &mut desktop, version);
+        let tab = &mut desktop.tabs[0];
+        assert!(tab.outcome.is_none());
+        tab.form.destination = dir.path().join(version).to_str().unwrap().into();
+        assert_eq!(tab.arguments().unwrap()["xml_version"], version);
+        run_worker(&ctx, &mut desktop, "Create LTFS");
+        visible(&ctx, &mut desktop, &["LTFS label and index"]);
+        let result = desktop.tabs[0].outcome.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(result.details["version"], version);
+        assert_eq!(result.details["readback_verified"], true);
+    }
+    press(&ctx, &mut desktop, "Browse new copy…");
+    assert!(
+        desktop.tabs[0]
+            .arguments()
+            .unwrap()
+            .get("xml_version")
+            .is_none()
+    );
+    assert!(desktop.tabs[0].inventory.is_none());
 }
 
 #[test]

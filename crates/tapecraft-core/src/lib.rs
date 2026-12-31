@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 pub use setup::SUPPORT;
 use tapecraft_archive as archive;
+pub use tapecraft_image::XML_VERSIONS;
 pub use tapecraft_ltfs::validate_volume;
 use tapecraft_scsi as scsi;
 
@@ -16,6 +17,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Field {
     Image,
+    XmlVersion,
     Generation,
     ItemPath,
     Change,
@@ -44,6 +46,7 @@ impl Field {
     pub fn key(self) -> &'static str {
         match self {
             Self::Image => "image",
+            Self::XmlVersion => "xml_version",
             Self::Generation => "generation",
             Self::ItemPath => "item_path",
             Self::Change => "change",
@@ -73,6 +76,10 @@ impl Field {
         match self {
             Self::Image => {
                 json!({"type":"string","minLength":1,"description":"Absolute directory containing index.tap and data.tap."})
+            }
+            Self::XmlVersion => {
+                json!({"type":"string","enum":XML_VERSIONS,"default":XML_VERSIONS[0],
+                    "description":"LTFS label and initial Full Index versions. Use 2.4.0 for exchange with the open reference software. Choose 2.5.0 only when all writers support it."})
             }
             Self::Generation => {
                 json!({"type":"string","pattern":"^([1-9][0-9]*)?$","description":"Generation number or empty for latest."})
@@ -135,6 +142,14 @@ pub struct Spec {
 }
 
 impl Spec {
+    fn optional_default(&self, field: Field) -> Option<&'static str> {
+        match (self.action, field) {
+            (IndexTape | ReadTape | WriteTape, Catalog) => Some(""),
+            (CreateLtfs, XmlVersion) => Some(XML_VERSIONS[0]),
+            _ => None,
+        }
+    }
+
     pub fn writes(&self) -> bool {
         self.fields.contains(&Field::Destination)
             || matches!(
@@ -162,9 +177,7 @@ impl Spec {
         let required: Vec<_> = self
             .fields
             .iter()
-            .filter(|&&f| {
-                f != Field::Catalog || !matches!(self.action, IndexTape | ReadTape | WriteTape)
-            })
+            .filter(|&&f| self.optional_default(f).is_none())
             .map(|f| f.key())
             .collect();
         json!({"name":self.name, "title":self.label, "description":self.help,
@@ -297,7 +310,7 @@ pub const COMMANDS: &[Spec] = &[
         action: InspectLtfs,
         name: "inspect_ltfs_index",
         label: "Read LTFS index",
-        help: "Inspect an exported LTFS label, Full Index or Incremental Index XML (2.5.0). An incremental index describes changes only. No payloads are read.",
+        help: "Inspect LTFS labels and Full Indexes (XML 2.2.0–2.5.0) or an Incremental Index (2.5.0). An incremental index shows changes only. No payloads are read.",
         fields: &[IndexFile],
     },
     Spec {
@@ -361,7 +374,7 @@ pub const COMMANDS: &[Spec] = &[
         name: "create_ltfs",
         label: "Create LTFS",
         help: "Create an offline two-partition LTFS image with a plain file tree and verify it. Does not write a cartridge.",
-        fields: &[Source, VolumeId, VolumeName, Destination],
+        fields: &[Source, VolumeId, VolumeName, XmlVersion, Destination],
     },
     Spec {
         action: PlanLtfs,
@@ -409,6 +422,7 @@ pub fn tools() -> Vec<Value> {
 #[serde(deny_unknown_fields)]
 struct Arguments {
     image: Option<String>,
+    xml_version: Option<String>,
     generation: Option<String>,
     item_path: Option<String>,
     change: Option<String>,
@@ -469,8 +483,10 @@ pub fn execute(name: &str, args: Value, access: &Access) -> Result<Outcome, Stri
     access.check_action(spec.action)?;
     let mut args = args;
     let object = args.as_object_mut().ok_or("Arguments must be an object")?;
-    if matches!(spec.action, IndexTape | ReadTape | WriteTape) {
-        object.entry("catalog").or_insert(json!(""));
+    for &field in spec.fields {
+        if let Some(value) = spec.optional_default(field) {
+            object.entry(field.key()).or_insert_with(|| json!(value));
+        }
     }
     if object.len() != spec.fields.len() || spec.fields.iter().any(|f| args[f.key()].is_null()) {
         if spec.fields.is_empty() {

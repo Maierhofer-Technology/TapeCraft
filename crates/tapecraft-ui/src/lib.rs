@@ -402,7 +402,7 @@ impl Tab {
             Action::ExportCatalog => "Double-click a .tapecraft file in Finder to review it. Open Restore this folder.tapecraft to select a folder and all its contents.",
             Action::RestoreItem => "Use a write-protected TapeCraft LTO-8 cartridge. Confirm the tape and destination before restoring.",
             Action::IndexVolume => "For recovery, mount the source read-only. Never save the catalog on the tape.",
-            Action::InspectLtfs => "Full Index only. Incremental indexes require their preceding generations.",
+            Action::InspectLtfs => "Use Browse LTFS with both partition files to reconstruct a generation from earlier indexes.",
             Action::CopyFiles => "Use a mounted folder. A filesystem read can be cached. Verify again after remounting.",
             _ => "Choose a local folder or a volume already mounted by an LTFS utility. Veeam tapes and raw devices are unsupported.",
         }));

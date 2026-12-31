@@ -752,6 +752,82 @@ mod ltfs_files {
     }
 
     #[test]
+    fn cli_and_mcp_share_optional_create_xml_versions_and_reject_invalid_values() {
+        const TOOL: &str = "create_ltfs";
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let src = root.join("tree");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("payload"), b"LTFS XML").unwrap();
+
+        let cli = binary().arg("commands").output().unwrap();
+        assert!(cli.status.success());
+        let catalog: Value = serde_json::from_slice(&cli.stdout).unwrap();
+        let replies = messages(
+            root,
+            &[
+                init(),
+                json!({"jsonrpc":"2.0","method":"tools/list","id":1}),
+            ],
+        );
+        assert_eq!(catalog, replies[1]["result"]["tools"]);
+        for tool in catalog.as_array().unwrap() {
+            let schema = &tool["inputSchema"];
+            let field = schema["properties"].get("xml_version");
+            if tool["name"] == TOOL {
+                let field = field.unwrap();
+                assert_eq!(field["type"], "string");
+                assert_eq!(field["default"], "2.4.0");
+                assert_eq!(field["enum"], json!(["2.4.0", "2.5.0"]));
+                assert_eq!(
+                    schema["required"],
+                    json!(["source", "volume_id", "volume_name", "destination"])
+                );
+            } else {
+                assert!(field.is_none());
+            }
+        }
+
+        for (prefix, client) in [("cli", None), ("mcp", Some(root))] {
+            for requested in [None, Some("2.4.0"), Some("2.5.0")] {
+                let image = root.join(format!("{prefix}-{}", requested.unwrap_or("default")));
+                let mut args = create(&src, &image);
+                if let Some(v) = requested {
+                    args["xml_version"] = json!(v);
+                }
+                let expected = requested.unwrap_or("2.4.0");
+                let output = invoke(client, TOOL, args);
+                assert_eq!(output["details"]["version"], expected);
+                let view = invoke(client, "browse_ltfs", browse(&image, "1"));
+                assert_eq!(view["details"]["ltfs"]["ltfs.labelVersion"], expected);
+                assert_eq!(view["details"]["ltfs"]["ltfs.indexVersion"], expected);
+            }
+        }
+        let dest = root.join("never");
+        for invalid in [
+            json!(""),
+            json!("2.3.0"),
+            json!("2.5.1"),
+            json!(2.4),
+            Value::Null,
+        ] {
+            let mut args = create(&src, &dest);
+            args["xml_version"] = invalid;
+            let cli = binary()
+                .args(["run", TOOL, &args.to_string()])
+                .output()
+                .unwrap();
+            assert!(!cli.status.success());
+            let replies = messages(root, &[init(), call(1, TOOL, args)]);
+            let error = &replies[1]["result"];
+            assert_eq!(error["isError"], true);
+            let reason = error["content"][0]["text"].as_str().unwrap();
+            assert!(!reason.is_empty() && String::from_utf8_lossy(&cli.stderr).contains(reason));
+            assert!(!dest.exists());
+        }
+    }
+
+    #[test]
     fn cli_and_mcp_create_browse_plan_copy_and_restore_by_generation() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -1039,7 +1115,7 @@ mod ltfs_files {
 fn label_full_and_incremental_previews_are_distinct_in_both_transports() {
     use tapecraft_ltfs::{
         plan,
-        standard::{parse_index, write_index},
+        standard::{parse_index, parse_label, write_index, write_label},
     };
     let dir = tempfile::tempdir().unwrap();
     let xml = dir.path().join("metadata.xml");
@@ -1059,10 +1135,32 @@ fn label_full_and_incremental_previews_are_distinct_in_both_transports() {
     delta.allow_policy_update = None;
     delta.previous = Some(delta.location);
     delta.location.block += 3;
-    for (i, document) in [pair.label_a, pair.index_a, write_index(&delta).unwrap()]
-        .iter()
-        .enumerate()
-    {
+    let mut label = parse_label(&pair.label_a).unwrap();
+    let mut full = parse_index(&pair.index_a).unwrap();
+    let mut documents = Vec::new();
+    for version in ["2.2.0", "2.3.0", "2.4.0", "2.5.0"] {
+        label.version = version.into();
+        full.version = version.into();
+        documents.push((
+            version,
+            "ltfs_label_xml",
+            false,
+            write_label(&label).unwrap(),
+        ));
+        documents.push((
+            version,
+            "ltfs_index_xml",
+            false,
+            write_index(&full).unwrap(),
+        ));
+    }
+    documents.push((
+        "2.5.0",
+        "ltfs_index_xml",
+        true,
+        write_index(&delta).unwrap(),
+    ));
+    for (version, evidence, incremental, document) in documents {
         fs::write(&xml, document).unwrap();
         let args = json!({"index_file":xml});
         let cli = binary()
@@ -1079,11 +1177,11 @@ fn label_full_and_incremental_previews_are_distinct_in_both_transports() {
         assert_eq!(answers[1]["result"]["structuredContent"], reply);
         assert_eq!(reply["details"]["volume_uuid"], delta.uuid);
         assert_eq!(reply["details"]["physical_io"], false);
-        if i == 0 {
-            assert_eq!(reply["evidence"], "ltfs_label_xml");
-        } else {
-            assert_eq!(reply["details"]["incremental"], i == 2);
-            assert_eq!(reply["details"]["total_bytes"].is_null(), i == 2);
+        assert_eq!(reply["details"]["version"], version);
+        assert_eq!(reply["evidence"], evidence);
+        if evidence == "ltfs_index_xml" {
+            assert_eq!(reply["details"]["incremental"], incremental);
+            assert_eq!(reply["details"]["total_bytes"].is_null(), incremental);
         }
     }
 }

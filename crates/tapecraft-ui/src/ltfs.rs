@@ -22,6 +22,7 @@ pub(super) struct Inputs {
     pub spanned_root: String,
     pub spanned_path: String,
     pub create_source: String,
+    xml_version_index: usize,
     pub change: Change,
     pub source: String,
     pub item_path: String,
@@ -59,6 +60,10 @@ impl Change {
 }
 
 impl Inputs {
+    pub fn xml_version(&self) -> &'static str {
+        core::XML_VERSIONS[self.xml_version_index]
+    }
+
     fn set_change(&mut self, change: Change) {
         self.change = change;
         self.source.clear();
@@ -85,6 +90,24 @@ impl Inputs {
 
     pub fn field(&mut self, ui: &mut Ui, action: Action, field: Field) -> bool {
         let (title, value, hint) = match field {
+            Field::XmlVersion => {
+                let mut changed = false;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("LTFS XML version");
+                    for (i, version) in core::XML_VERSIONS.into_iter().enumerate() {
+                        changed |= ui
+                            .selectable_value(&mut self.xml_version_index, i, version)
+                            .changed();
+                    }
+                });
+                let hint = if self.xml_version_index == 0 {
+                    "Recommended for exchange with the open LTFS reference software."
+                } else {
+                    "Choose 2.5.0 only if every writer supports it. A 2.4.0 index would fall below the label version."
+                };
+                ui.label(caption(ui, hint));
+                return changed;
+            }
             Field::Change => {
                 let mut selected = self.change;
                 ui.horizontal_wrapped(|ui| {
@@ -422,6 +445,17 @@ fn attributes(ui: &mut Ui, details: &Value) {
 fn describe(ui: &mut Ui, out: &Outcome) {
     let details = &out.details;
     ui.strong(&out.summary);
+    if let Some(version) = details["version"].as_str() {
+        let label = if out.evidence == "ltfs_create" {
+            "LTFS label and index"
+        } else {
+            "LTFS index"
+        };
+        detail(ui, label, version);
+        if let Some(floor) = details["ltfs"]["ltfs.labelVersion"].as_str() {
+            detail(ui, "LTFS label", floor);
+        }
+    }
     attributes(ui, details);
     if let Some(files) = details["restored_files"].as_u64() {
         ui.horizontal_wrapped(|ui| {

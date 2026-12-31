@@ -94,6 +94,7 @@ impl Tab {
                 Field::Version => unreachable!("Updates own the version field"),
                 Field::Image if action == Action::RestoreSpannedLtfs => json!(ltfs.spanned_root),
                 Field::Image => json!(ltfs.image),
+                Field::XmlVersion => json!(ltfs.xml_version()),
                 Field::Generation => json!(ltfs.generation),
                 Field::Change => json!(ltfs.change.key()),
                 Field::ItemPath if action == Action::RestoreLtfs => json!(ltfs.restore_path),
@@ -156,7 +157,11 @@ impl Form {
                     "LTFS folder with index.tap and data.tap",
                     &mut self.ltfs.image,
                 ),
-                Field::Generation | Field::Change | Field::ItemPath | Field::NewPath => {
+                Field::Generation
+                | Field::Change
+                | Field::ItemPath
+                | Field::NewPath
+                | Field::XmlVersion => {
                     changed |= self.ltfs.field(ui, spec.action, *field);
                     continue;
                 }

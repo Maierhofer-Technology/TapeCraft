@@ -39,11 +39,15 @@ pub(super) fn run(action: Action, input: Arguments, access: &Access) -> Result<O
         Action::CreateLtfs => (
             "Created and checked",
             "ltfs_create",
-            image::create(
+            image::create_version(
                 &access.input(source)?,
                 input.volume_id.as_deref().unwrap_or_default(),
                 input.volume_name.as_deref().unwrap_or_default(),
                 &dest()?,
+                input
+                    .xml_version
+                    .as_deref()
+                    .ok_or("Choose an LTFS XML version.")?,
             )?,
         ),
         Action::PlanLtfs | Action::ApplyLtfs => {
@@ -203,8 +207,8 @@ pub(super) fn inspect(xml: &[u8]) -> Result<Outcome, String> {
         info["warning"] =
             json!("Changes only. Load both partition files to reconstruct this generation.");
         format!(
-            "Incremental LTFS index · generation {} · {changes} entries",
-            index.generation
+            "LTFS {} · Incremental Index · generation {} · {changes} entries",
+            index.version, index.generation
         )
     } else {
         info["total_bytes"] = json!(bytes);
