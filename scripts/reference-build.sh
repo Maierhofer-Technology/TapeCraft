@@ -7,7 +7,10 @@ prefix=$(mktemp -d "$RUNNER_TEMP/ltfs-tools.XXXXXX")
 cd "$build"
 # LinearTapeFileSystem/ltfs v2.4.9.1-10524
 rev=ac2db528faad7109e03c6cee772f224fd99ea1f7
-curl -fsSL --retry 3 "https://codeload.github.com/LinearTapeFileSystem/ltfs/tar.gz/$rev" | tar xz --strip-components=1
+git init -q
+git fetch -q --depth=1 https://github.com/LinearTapeFileSystem/ltfs.git "$rev"
+git checkout -q --detach "$rev"
+git submodule update --init --recursive --depth=1
 # Keep upstream build transcripts private to this ephemeral runner.
 trap 'exec >&3; grep -Ei "configure: error|: (fatal )?error:|not found|undefined reference|no rule to make" build.log | tail -15' ERR
 exec 3>&1
