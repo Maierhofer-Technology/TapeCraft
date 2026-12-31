@@ -31,6 +31,9 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
           rustup default stable
           rustc --version
+      - name: Validate LTFS conformance matrix
+        shell: bash
+        run: python3 scripts/check-conformance.py
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
