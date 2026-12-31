@@ -43,3 +43,17 @@ TapeCraft chooses partition 0 as index `a` and partition 1 as data `b`, with 512
 [ltfs]: https://www.snia.org/sites/default/files/technical-work/ltfs/release/SNIA-LTFS-Format-2-5-1-Standard.pdf
 
 For a shipped build, review new dependencies, source availability, licenses, included fonts and redistribution terms. Package only the selected app, docs, license and third-party notices. Never include a shell history, private trace or local registry path.
+## Offline LTFS interoperability in 0.1.4
+
+The [conformance ledger](LTFS-CONFORMANCE.md) records the edition check, clause mapping, test data and counterexamples. The product version and XML version differ. The codec implements the current 2.5.0 on-media structures described in [SNIA 2.5.1][ltfs]. No third-party tape stack, source tree, capture or private specification was used to implement the format.
+
+| Source | Observation and limit |
+| --- | --- |
+| [SNIA LTFS 2.5.1][ltfs], §§4–9 and Annex H | Logical block numbers include marks. A full checkpoint and the final link across partitions determine a consistent head. Data extents may start inside records and leave holes. Full and Incremental documents are checked separately from history and restore paths. |
+| [SNIA LTFS 2.5.1][ltfs], §10 and [IBM GA32-0928-05][ibm] §6.5.2.2, table 317 | Synthetic MAM values and independent preflight checks. No transport command is issued by the coherency module. |
+| [Annexes A and B][ltfs] | Local schema comparison on 2026-12-31 with `xmllint --nonet --noout --schema` and schemas transcribed from the published PDF. The two labels and two Full documents from a created pair, another Full with policy, link and attributes, and an Incremental with deletion and link passed. In B.2 on p. 70, mixed text is enabled on the xattr container while the nested value has empty complex content. A nonempty incremental value failed validation. The codec preserves values per §§7.3 and 9.2.10–11. The ordinary updater emits Full documents. This isolated discrepancy is not an official erratum. |
+| [Annexes C and F][ltfs] | Selected read-only diagnostic projections, links between segments, permission metadata, standardized checksums and media pools. Stored attributes never authorize actions. No host identities or ACLs are applied. |
+| [SIMH Magtape Representation and Handling](https://simh.trailing-edge.com/docs/simh_magtape.pdf), 17 January 2022 | Local record envelope only. One file per partition. Standard good records, even-byte padding, little-endian lengths, tape marks and optional terminal end marker. The pairing of filenames is a TapeCraft convention. No SIMH source or simulation backend. |
+| [Unicode canonical caseless matching](https://www.unicode.org/versions/Unicode17.0.0/core-spec/chapter-3/#G33992) | Placement pattern decisions use canonical decomposition, folding and grapheme boundaries with local size limits. The selected case-folding dependency has Unicode 9 data. |
+
+Independent tape mounts and cross-writer trials remain open. No drive results can be inferred from schema or fixture tests.

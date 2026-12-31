@@ -1,8 +1,10 @@
 # TapeCraft
 
-TapeCraft is a Rust and egui desktop app for checking tape drives, searching offline catalogs and restoring files with SHA-256 verification. The desktop, JSON CLI and local MCP server share [19 commands](docs/AUTOMATION.md).
+TapeCraft is a Rust and egui desktop app for checking tape drives, searching offline catalogs and restoring files with SHA-256 verification. The desktop, JSON CLI and local MCP server share [25 commands](docs/AUTOMATION.md).
 
 **[Download v0.1.3](https://github.com/Maierhofer-Technology/TapeCraft/releases/tag/v0.1.3)** · [Release notes](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [GitHub milestones](https://github.com/Maierhofer-Technology/TapeCraft/milestones)
+
+**0.1.4 in development.** The [six new offline LTFS commands](docs/LTFS-IMAGES.md) require a build from this branch. See the [conformance matrix](docs/LTFS-CONFORMANCE.md) for tested features and limitations. The latest published download remains 0.1.3.
 
 The Apple silicon ZIP includes a locally signed Mac app, CLI, MCP server and documentation. The app is not notarized. Windows and Linux use [source builds](#build-and-try). Keep an independent backup and write-protect recovery originals.
 
@@ -11,7 +13,8 @@ The Apple silicon ZIP includes a locally signed Mac app, CLI, MCP server and doc
 | Drive inventory, SAS setup, generation matrix | Yes | Yes |
 | Directory archives, mounted folders, offline catalog and reference export | Yes | Yes |
 | Cartridge status and direct tape access | Experimental LTO-8 data transfer | Unavailable |
-| Veeam recovery, WORM writing, append | Unavailable | Unavailable |
+| Offline LTFS partition files, history, append to a new copy, recovery | Development build | Development build |
+| Veeam recovery, WORM writing, physical append | Unavailable | Unavailable |
 
 By default the desktop checks for tape drives at startup. An empty inventory starts a local controller check in the background. Open **Set up adapter** to check an internal PCIe card or an external adapter, review driver guidance or prepare a system before connecting hardware. [Adapter setup and offline instructions](docs/ADAPTERS.md). Archive operations remain available without a drive.
 
@@ -25,15 +28,21 @@ By default the desktop checks for tape drives at startup. An empty inventory sta
 
 The archive panels work on folders on disk or mounted volumes. Select the folder containing both entries. **Write tape** creates this layout directly from a source folder. Skip **Create archive** when writing directly to tape.
 
-## Tape support in 0.1.3
+## Work with LTFS files without a drive
 
-**Format boundary.** Direct tape operations and offline catalog loading require the 0.1.3 initial layout. The unpublished 0.1.2 layout is unsupported. Keep earlier media write-protected and separate from new test cartridges.
+**Create LTFS** records an ordinary directory tree in two partition files. **Browse LTFS** rebuilds the history from those files alone. **Plan LTFS update** previews adding a weekly folder, editing an item or recovering the last confirmed pair. **Apply LTFS update** rechecks the approved plan and writes a new copy. **Restore LTFS** reads a selected version, file or subtree. **Restore spanned file** reassembles a segmented file from a complete set. All six commands are local and unencrypted. Keep separate storage for originals and results.
+
+The pair preserves LTFS records and filemarks using SIMH framing. It requires a record-aware reader. No native mount, cartridge capture or independent LTFS certification is included. [Examples and limits](docs/LTFS-IMAGES.md).
+
+## Direct tape support
+
+**Format boundary.** Direct tape operations and the separate local tape catalog still require the running build’s initial producer profile. There is no backward compatibility guarantee. Retain the matching released reader for previous media. Keep earlier media write-protected and separate from new test cartridges.
 
 On macOS, Windows and Linux, open **Check media → Check generations** to compare LTO-5 through LTO-10 and M8 without querying a cartridge. On macOS, select a drive in **Check media** and click **Read cartridge** for a status snapshot and compatibility table. Repeat after changing media. Counters cannot prove a tape is blank.
 
-All three platforms can use folders on an externally mounted LTFS volume. **Index volume** saves a file list to a new folder. Choose a separate disk. **Copy files** copies ordinary files and checks SHA-256 through the filesystem, which may return cached data. **Read LTFS index** previews an exported Full Index XML file. These operations leave mounting and on-tape index management to the external software.
+All three platforms can use folders on an externally mounted LTFS volume. **Index volume** saves a file list to a new folder. Choose a separate disk. **Copy files** copies ordinary files and checks SHA-256 through the filesystem, which may return cached data. **Read LTFS index** previews a label, Full Index or Incremental Index in XML. These operations leave mounting and on-tape index management to the external software.
 
-**Experimental direct access on macOS only. Write tape irreversibly reformats the cartridge.** Restrict testing to one new, known-blank, expendable LTO-8 RW cartridge in an LTO-8 drive. Keep the originals. **Index tape** and **Read tape** support only TapeCraft's initial LTFS layout. There is no append, WORM writing, encryption or Veeam recovery. Immediate readback leaves the tape loaded. A small disposable LTO-8 trial passed a write-protected reload and independent SHA-256 comparison on one Mac. Other LTFS readers remain untested. See the [test plan](docs/RECOVERY.md) before any physical trial.
+**Experimental direct access on macOS only. Write tape irreversibly reformats the cartridge.** Restrict testing to one new, known-blank, expendable LTO-8 RW cartridge in an LTO-8 drive. Keep the originals. **Index tape** and **Read tape** support only TapeCraft's initial LTFS layout. Physical append, WORM writing, encryption and Veeam recovery are unavailable. Immediate readback leaves the tape loaded. A small disposable LTO-8 trial passed a write-protected reload and independent SHA-256 comparison on one Mac. Other LTFS readers remain untested. See the [test plan](docs/RECOVERY.md) before any physical trial.
 
 ## Identify and find tapes offline
 

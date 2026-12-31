@@ -1,3 +1,9 @@
+# TapeCraft 0.1.4 · Unreleased
+
+- Add [six shared offline LTFS commands](docs/LTFS-IMAGES.md) to desktop, CLI and MCP. Create a plain tree, browse generations, restore selections, assemble segmented files and plan verified changes in new directories.
+- Check partition pairs, Full and Incremental indexes, extents, locks and stored SHA-256 values. Review and copy the last confirmed pair after an interrupted tail. Direct physical append remains unavailable.
+- Inspect standalone label and index XML. Publish the [LTFS test matrix](docs/LTFS-CONFORMANCE.md), including limits and open hardware tests. No backward compatibility guarantee for direct tape profiles and their local catalogs.
+
 # TapeCraft 0.1.3
 
 This is the first public direct tape format. Direct access and the offline catalog reject the unpublished 0.1.2 layout. Keep earlier media write-protected.

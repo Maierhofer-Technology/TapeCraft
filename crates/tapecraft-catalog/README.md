@@ -4,7 +4,7 @@ Select an existing, private directory outside the backup source and restore dest
 
 ## Identity and evidence
 
-The catalog identifies each formatted LTFS volume by UUID and generation. It rejects unpublished 0.1.2 snapshots and supports TapeCraft 0.1.3's [initial generation](../tapecraft-archive/README.md) only. The six-character VOL1 ID (VOLSER) and the human-readable LTFS root name are separate search fields. The expected LTO-8 RW barcode is the ID followed by `L8`. A match on that string makes no claim about the physical sticker.
+The catalog identifies each formatted LTFS volume by UUID and generation. It supports the current build’s [initial generation](../tapecraft-archive/README.md) only. The six-character VOL1 ID (VOLSER) and the human-readable LTFS root name are separate search fields. The expected LTO-8 RW barcode is the ID followed by `L8`. A match on that string makes no claim about the physical sticker.
 
 - `ensure_unused` rejects a VOLSER already present in this folder before a new write. This local check cannot reserve a number or find tapes outside the catalog.
 - `save` preserves both observations if two UUIDs share a VOLSER. It warns about the conflict. Matching snapshots are idempotent. A different layout or manifest for the same UUID and generation fails.

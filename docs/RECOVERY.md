@@ -3,16 +3,20 @@
 **TapeCraft cannot restore a Veeam tape, even with the correct password.
 Write-protect recovery originals before loading them. Never initialize or format unknown media.**
 
-TapeCraft 0.1.3 separates inventory, cartridge status and direct tape
+TapeCraft separates inventory, cartridge status and direct tape
 access. **Refresh drives** reads the OS inventory. **Check media → Read cartridge**
 requests status from the selected drive on macOS without positioning it.
 Recheck after a media change. **Check generations** compares LTO-5 through
 LTO-10 and M8 offline. Windows and Linux support inventory, generation
 comparisons, exported index previews and folder operations.
 
+## Recover from partition files
+
+Keep the original `index.tap` and `data.tap` together and make an independent copy. Use [Browse LTFS](LTFS-IMAGES.md) on the copy to inspect the generation, UUID and warnings. An interrupted tail can leave an earlier pair available. Use **Recover pair** only after reviewing the excluded byte count and preserve the original tails. A missing confirmed pair, contradictory history or unreadable labels require separate investigation. Never treat an inspection failure as an empty volume. Check restored files against independent digests. Native access rights and platform metadata are not installed during restore.
+
 ## Reading a previously written TapeCraft tape
 
-The 0.1.2 development layout is unsupported. A rejection is no indication of empty media. Leave old tapes write-protected. Use a separate catalog directory for this release.
+Use the matching published build for a previously written direct-layout tape. Direct readers and their catalog caches have no backward compatibility guarantee. A rejection is no indication of empty media. Leave old tapes write-protected. Use a separate catalog directory for this release.
 
 For TapeCraft 0.1.3 initial volumes, close other tape software and load the write-protected cartridge. Choose **Index tape**, compare the six-character ID, name and UUID, then use **Read tape** with a new destination. No prior catalog is needed. If you have an exported selection document, use [Restore item](AUTOMATION.md#finder-and-file-manager-references) instead. A selection still requires a sequential full read. Verify against independent digests. Never use **Write tape** for recovery.
 

@@ -5,6 +5,7 @@ Start with [AGENTS.md](AGENTS.md). Open one issue for one outcome, include a syn
 Run from the workspace root with stable Rust, rustfmt and Clippy.
 
 ```sh
+python3 scripts/check-conformance.py
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
