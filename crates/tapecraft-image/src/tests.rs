@@ -150,6 +150,289 @@ fn finish(root: &Path, x: &mut Index) {
     add_index(root, 0, x);
 }
 
+fn change<'a>(
+    kind: &'a str,
+    item_path: &'a str,
+    new_path: &'a str,
+    source: Option<&'a Path>,
+) -> Change<'a> {
+    Change {
+        kind,
+        source,
+        item_path,
+        new_path,
+    }
+}
+
+#[test]
+fn readonly_directory_and_file_guards_preserve_access_to_children() {
+    for protected in ["snapshot", "snapshot/first"] {
+        let (dir, src, base) = fixture();
+        let root = dir.path().join("before");
+        advance(&base, &append(&src, "snapshot"), &root);
+        let file = src.join("first");
+        fs::write(&file, b"replacement").unwrap();
+        let mut blocked = vec![
+            change("delete", "snapshot/first", "", None),
+            change("rename", "snapshot/first", "moved", None),
+            change("delete", "snapshot", "", None),
+            change("rename", "snapshot", "moved", None),
+        ];
+        if protected == "snapshot" {
+            blocked.extend([
+                change("add", "snapshot/new", "", Some(&file)),
+                change("rename", "first", "snapshot/new", None),
+                append(&src, "snapshot/new/week"),
+            ]);
+        } else {
+            blocked.push(change("replace", "snapshot/first", "", Some(&file)));
+        }
+        // Establish that each operation is valid on the otherwise identical tree.
+        for edit in &blocked {
+            plan(&root, edit).unwrap();
+        }
+        let mut full = Volume::open(&root).unwrap().head().clone();
+        full.generation += 1;
+        full.entries
+            .iter_mut()
+            .find(|e| e.path == protected)
+            .unwrap()
+            .readonly = true;
+        finish(&root, &mut full);
+        let original = NAMES.map(|p| fs::read(root.join(p)).unwrap());
+        for edit in &blocked {
+            assert!(
+                plan(&root, edit).is_err(),
+                "{protected}, {} {}",
+                edit.kind,
+                edit.item_path
+            );
+        }
+        let updated = dir.path().join("updated");
+        advance(&root, &append(&src, "independent"), &updated);
+        assert_eq!(original, NAMES.map(|p| fs::read(root.join(p)).unwrap()));
+        let output = dir.path().join("restore");
+        restore(&updated, None, "snapshot/first", &output).unwrap();
+        assert_eq!(fs::read(output.join("first")).unwrap(), b"first payload");
+        let latest = Volume::open(&updated).unwrap();
+        assert!(
+            latest
+                .head()
+                .entries
+                .iter()
+                .any(|e| e.path == protected && e.readonly)
+        );
+    }
+}
+
+#[test]
+fn readonly_on_symlink_does_not_block_metadata_moves_or_authorize_traversal() {
+    let (dir, src, root) = fixture();
+    let mut full = Volume::open(&root).unwrap().head().clone();
+    full.generation += 1;
+    full.highest_uid += 1;
+    full.entries.push(Entry {
+        path: "link".into(),
+        uid: full.highest_uid,
+        symlink: Some("first".into()),
+        length: 5,
+        readonly: true,
+        ..Entry::default()
+    });
+    finish(&root, &mut full);
+    let replacement = src.join("first");
+    assert!(plan(&root, &change("replace", "link", "", Some(&replacement))).is_err());
+    assert!(plan(&root, &append(&src, "link/child")).is_err());
+    let moved = dir.path().join("moved");
+    advance(&root, &change("rename", "link", "alias", None), &moved);
+    assert_eq!(
+        browse(&moved, None, "alias", 1).unwrap()["preview"][0]["link"],
+        "first"
+    );
+    let out = dir.path().join("out");
+    assert!(restore(&moved, None, "alias", &out).is_err());
+    assert!(!out.exists());
+    let removed = dir.path().join("removed");
+    advance(&moved, &change("delete", "alias", "", None), &removed);
+    assert_eq!(
+        browse(&removed, None, "alias", 1).unwrap()["match_count"],
+        0
+    );
+    restore(&removed, None, "first", &out).unwrap();
+    assert_eq!(fs::read(out.join("first")).unwrap(), b"first payload");
+}
+
+#[test]
+fn nested_directory_attributes_survive_child_creation_and_rename() {
+    let (dir, src, root) = fixture();
+    let mut full = Volume::open(&root).unwrap().head().clone();
+    full.generation += 1;
+    let attrs = vec![
+        Xattr {
+            key: "user.title".into(),
+            value: "Grün & Blau".as_bytes().to_vec(),
+            binary: false,
+        },
+        Xattr {
+            key: "user.raw".into(),
+            value: vec![0, 0xff, 3],
+            binary: true,
+        },
+    ];
+    let folder = full.entries.iter_mut().find(|e| e.path == "empty").unwrap();
+    folder.xattrs.clone_from(&attrs);
+    let uid = folder.uid;
+    finish(&root, &mut full);
+    let xml = String::from_utf8(write_index(&full).unwrap()).unwrap();
+    // The first contents tag belongs to the root, whose attribute list is absent.
+    let empty = xml.replacen("<contents>", "<extendedattributes/><contents>", 1);
+    assert_ne!(xml, empty);
+    assert!(parse_index(empty.as_bytes()).is_ok());
+    let duplicate = empty.replacen("<contents>", "<extendedattributes/><contents>", 1);
+    assert!(parse_index(duplicate.as_bytes()).is_err());
+    let added = dir.path().join("added");
+    advance(&root, &append(&src, "empty/week"), &added);
+    let moved = dir.path().join("moved");
+    advance(&added, &change("rename", "empty", "archive", None), &moved);
+    let volume = Volume::open(&moved).unwrap();
+    for (generation, path) in [(2, "empty"), (3, "empty"), (4, "archive")] {
+        let folder = volume.states[&generation]
+            .entries
+            .iter()
+            .find(|e| e.path == path)
+            .unwrap();
+        assert!(folder.directory);
+        assert_eq!(folder.uid, uid);
+        assert_eq!(folder.xattrs, attrs);
+    }
+}
+
+#[test]
+fn append_retains_frozen_criteria_or_absence_and_refuses_an_illegal_change() {
+    for size in [None, Some(0), Some(13)] {
+        let (dir, src, root) = fixture();
+        let mut full = Volume::open(&root).unwrap().head().clone();
+        full.generation += 1;
+        full.allow_policy_update = Some(false);
+        full.policy = size.map(|size| Policy {
+            size,
+            names: vec!["first".into(), "*.txt".into()],
+        });
+        finish(&root, &mut full);
+        // The intermediate generation carries no policy of its own.
+        let mut delta = Index {
+            generation: full.generation + 1,
+            incremental: true,
+            allow_policy_update: None,
+            policy: None,
+            entries: vec![Entry {
+                directory: true,
+                delta: Some(Delta {
+                    contents: true,
+                    ..Delta::default()
+                }),
+                ..Entry::default()
+            }],
+            ..full.clone()
+        };
+        add_index(&root, 1, &mut delta);
+        full.previous_incremental = Some(delta.location);
+        full.generation = delta.generation + 1;
+        finish(&root, &mut full);
+        let updated = dir.path().join("updated");
+        advance(&root, &append(&src, "weekly"), &updated);
+        let history = Volume::open(&updated).unwrap();
+        let replayed = &history.states[&delta.generation];
+        assert_eq!(replayed.allow_policy_update, Some(false));
+        assert_eq!(replayed.policy, full.policy);
+        let values = browse(&updated, None, "weekly/first", 1).unwrap();
+        assert_eq!(values["ltfs"]["ltfs.policyAllowUpdate"], false);
+        assert_eq!(values["ltfs"]["ltfs.policyExists"], size.is_some());
+        assert_eq!(values["ltfs"]["ltfs.policyMaxFileSize"], json!(size));
+        assert_eq!(values["preview"][0]["ltfs"]["ltfs.partition"], "b");
+        let mut changed = history.head().clone();
+        drop(history);
+        assert_eq!(changed.policy, full.policy);
+        assert_eq!(changed.allow_policy_update, Some(false));
+        changed.generation += 1;
+        // Keep the flag frozen but alter a pattern, or introduce a new policy.
+        changed
+            .policy
+            .get_or_insert_with(Policy::default)
+            .names
+            .push("*".into());
+        finish(&updated, &mut changed);
+        assert!(browse(&updated, None, "", 1).is_err());
+        assert!(plan(&updated, &append(&src, "next")).is_err());
+    }
+}
+
+#[test]
+fn index_partition_payload_between_checkpoints_survives_tighter_policy_and_append() {
+    let (dir, src, root) = fixture();
+    let mut full = Volume::open(&root).unwrap().head().clone();
+    let path = root.join(NAMES[0]);
+    let block = Partition::open(&path).unwrap().count();
+    let payload = b"IP payload";
+    record(
+        &mut OpenOptions::new().append(true).open(&path).unwrap(),
+        b"<IP payload>",
+    )
+    .unwrap();
+    let first = full.entries.iter_mut().find(|e| e.path == "first").unwrap();
+    first.length = payload.len() as u64;
+    first.extents = vec![Extent {
+        start: Position {
+            partition: 'a',
+            block,
+        },
+        byte_offset: 1,
+        byte_count: first.length,
+        file_offset: 0,
+    }];
+    first
+        .xattrs
+        .iter_mut()
+        .find(|a| a.key == HASH)
+        .unwrap()
+        .value = format!("{:x}", Sha256::digest(payload)).into_bytes();
+    full.generation += 1;
+    finish(&root, &mut full);
+    full.generation += 1;
+    full.allow_policy_update = Some(false);
+    full.policy = Some(Policy {
+        size: 0,
+        names: vec!["*".into()],
+    });
+    finish(&root, &mut full);
+    let prefix = fs::read(&path).unwrap();
+    let updated = dir.path().join("updated");
+    advance(&root, &append(&src, "next"), &updated);
+    let ip = updated.join(NAMES[0]);
+    let mut bytes = fs::read(&ip).unwrap();
+    assert!(bytes.starts_with(&prefix));
+    for generation in 1..=4 {
+        let out = dir.path().join(format!("restore-{generation}"));
+        restore(&updated, Some(generation), "first", &out).unwrap();
+        let expected: &[u8] = if generation == 1 {
+            b"first payload"
+        } else {
+            payload
+        };
+        assert_eq!(fs::read(out.join("first")).unwrap(), expected);
+    }
+    let position = bytes
+        .windows(payload.len())
+        .position(|w| w == payload)
+        .unwrap();
+    bytes[position] ^= 1;
+    fs::write(ip, bytes).unwrap();
+    assert!(plan(&updated, &append(&src, "later")).is_err());
+    let corrupt = dir.path().join("corrupt");
+    assert!(restore(&updated, None, "first", &corrupt).is_err());
+    assert!(!corrupt.exists());
+}
+
 #[test]
 fn incremental_deletion_and_file_change_with_nonconsecutive_full_checkpoint() {
     let (dir, src, root) = fixture();

@@ -3,6 +3,7 @@ use serde::Serialize;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Label {
+    /// The published on-media version. An empty field selects VERSION only on write.
     pub version: String,
     pub creator: String,
     pub format_time: String,
@@ -92,6 +93,7 @@ pub struct Entry {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Index {
+    /// Independent of the label. An empty field selects VERSION only on write.
     pub version: String,
     pub incremental: bool,
     pub creator: String,

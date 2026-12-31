@@ -2,9 +2,10 @@
 //! reader may enter the output unescaped.
 use super::xmltree::escaped;
 use super::*;
-use std::fmt::Display;
+use std::fmt::{Display, Write};
 
 struct Xml {
+    version: Version,
     source: String,
     remaining: usize,
     nodes: usize,
@@ -12,15 +13,17 @@ struct Xml {
 }
 
 impl Xml {
-    fn new(tag: &str, limit: usize) -> Result<Self> {
+    fn new(tag: &str, limit: usize, value: &str) -> Result<Self> {
+        let (value, version) = Version::output(value)?;
         let mut xml = Self {
+            version,
             source: String::new(),
             remaining: limit,
             nodes: 1,
             extensions: false,
         };
         xml.push(&format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<{tag} version=\"{VERSION}\">"
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<{tag} version=\"{value}\">"
         ))?;
         Ok(xml)
     }
@@ -63,13 +66,20 @@ impl Xml {
     }
 
     fn name(&mut self, tag: &str, value: &str) -> Result<()> {
-        let slash = tag == "key" && value.contains('/');
-        if !value.contains(':') && !slash {
+        let reserved = |c| c == ':' || (tag == "key" && c == '/') || text::encoded_control(c);
+        if !value.contains(reserved) {
             return self.tag(tag, value);
         }
-        let mut encoded = value.replace('%', "%25").replace(':', "%3A");
-        if slash {
-            encoded = encoded.replace('/', "%2F");
+        if self.version < Version::V2_4 {
+            return Err("Use LTFS 2.4.0 or later to write percent-encoded names.".into());
+        }
+        let mut encoded = String::new();
+        for c in value.chars() {
+            if reserved(c) || c == '%' {
+                write!(encoded, "%{:02X}", c as u8).unwrap();
+            } else {
+                encoded.push(c);
+            }
         }
         self.start(&format!("{tag} percentencoded=\"true\""))?;
         self.push(&escaped(&encoded))?;
@@ -157,7 +167,14 @@ impl Xml {
                 if !time.is_empty() {
                     self.tag(key, time)?;
                 } else if entry.delta.is_none() {
-                    self.tag(key, &index.update_time)?;
+                    // §§9.2.6 and 9.2.8 use the creation time for a file
+                    // or directory that has never been backed up.
+                    let default = if key == "backuptime" && !entry.creation_time.is_empty() {
+                        &entry.creation_time
+                    } else {
+                        &index.update_time
+                    };
+                    self.tag(key, default)?;
                 }
             }
             if entry.delta.is_none_or(|d| d.readonly) {
@@ -173,6 +190,7 @@ impl Xml {
                 || entry.open_for_write
                 || entry.delta.is_some_and(|d| d.open_for_write)
             {
+                self.version.check_open_for_write()?;
                 self.tag("openforwrite", entry.open_for_write)?;
             }
             if let Some(target) = &entry.symlink {
@@ -200,7 +218,7 @@ impl Xml {
 
 pub fn write_label(label: &Label) -> Result<Vec<u8>> {
     check_label(label)?;
-    let mut xml = Xml::new("ltfslabel", LABEL_LIMIT)?;
+    let mut xml = Xml::new("ltfslabel", LABEL_LIMIT, &label.version)?;
     xml.tag("creator", &label.creator)?;
     xml.tag("formattime", &label.format_time)?;
     xml.tag("volumeuuid", &label.uuid)?;
@@ -228,7 +246,11 @@ pub fn write_index(index: &Index) -> Result<Vec<u8>> {
     } else {
         "ltfsindex"
     };
-    let mut xml = Xml::new(tag, MAX_INDEX_BYTES)?;
+    let mut xml = Xml::new(tag, MAX_INDEX_BYTES, &index.version)?;
+    xml.version.check_index_fields(
+        index.incremental || index.previous_incremental.is_some(),
+        index.locked,
+    )?;
     xml.tag("creator", &index.creator)?;
     if let Some(comment) = &index.comment {
         xml.tag("comment", comment)?;
@@ -259,7 +281,9 @@ pub fn write_index(index: &Index) -> Result<Vec<u8>> {
     } else {
         "unlocked"
     };
-    xml.tag("volumelockstate", lock)?;
+    if xml.version >= Version::V2_3 {
+        xml.tag("volumelockstate", lock)?;
+    }
     xml.tag("highestfileuid", index.highest_uid)?;
     xml.extensions(&index.extensions)?;
     xml.object(index, root, &children)?;

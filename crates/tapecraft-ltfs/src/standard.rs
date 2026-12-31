@@ -1,5 +1,5 @@
 //! Device-independent SNIA LTFS 2.5.1 XML codec (§§6–9, Annexes A/B/H).
-//! The XML version for this edition is 2.5.0. No metadata is an OS path or
+//! The default XML version for this edition is 2.5.0. No metadata is an OS path or
 //! authority for a device operation. Check partition membership, block sizes,
 //! recorded bounds and the generation chain against the actual volume separately.
 
@@ -9,17 +9,21 @@ mod encode;
 mod model;
 mod placement;
 mod text;
+mod version;
 mod xmltree;
 
 pub use decode::{parse_index, parse_label};
 pub use encode::{write_index, write_label};
 pub use model::*;
+pub use version::check_index_version;
 
 use crate::{MAX_INDEX_BYTES, MAX_PATH};
 use std::collections::{HashMap, HashSet};
 use text::{Name, check_name, check_string, timestamp};
+use version::Version;
 
-const VERSION: &str = "2.5.0";
+/// Default on-media format for a newly created label or index.
+pub const VERSION: &str = "2.5.0";
 const LABEL_LIMIT: usize = 1024 * 1024;
 const MAX_DEPTH: usize = 128;
 const MAX_NODES: usize = 1_000_000;
@@ -28,10 +32,7 @@ const LIMIT: &str = "LTFS metadata exceeds a supported limit.";
 const INVALID: &str = "Invalid or ambiguous LTFS metadata.";
 type Result<T> = std::result::Result<T, String>;
 
-fn identity(version: &str, creator: &str, uuid: &str, time: &str) -> Result<()> {
-    if !matches!(version, "" | VERSION) {
-        return Err("Expected LTFS XML format version 2.5.0.".into());
-    }
+fn identity(creator: &str, uuid: &str, time: &str) -> Result<()> {
     check_string(creator)?;
     if creator.trim().is_empty() || creator.chars().count() > 1024 {
         return Err("Invalid LTFS creator.".into());
@@ -49,12 +50,7 @@ fn identity(version: &str, creator: &str, uuid: &str, time: &str) -> Result<()> 
 }
 
 fn check_label(label: &Label) -> Result<()> {
-    identity(
-        &label.version,
-        &label.creator,
-        &label.uuid,
-        &label.format_time,
-    )?;
+    identity(&label.creator, &label.uuid, &label.format_time)?;
     let partitions = [label.index_partition, label.data_partition];
     if label.block_size < 4096
         || label.index_partition == label.data_partition
@@ -67,12 +63,7 @@ fn check_label(label: &Label) -> Result<()> {
 }
 
 fn check_header(index: &Index) -> Result<()> {
-    identity(
-        &index.version,
-        &index.creator,
-        &index.uuid,
-        &index.update_time,
-    )?;
+    identity(&index.creator, &index.uuid, &index.update_time)?;
     check_name(&index.volume_name, Name::Volume)?;
     if index.generation == 0
         || !index.location.partition.is_ascii_lowercase()

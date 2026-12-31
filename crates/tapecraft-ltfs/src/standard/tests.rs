@@ -163,6 +163,194 @@ const LABEL: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 </ltfslabel>"#;
 
 #[test]
+fn numeric_versions_and_label_floor_follow_published_xml_formats() {
+    let version = |s| Version::parse(s).unwrap();
+    assert_eq!(version("1.0"), version("1.0.0"));
+    assert!(version("2.10.0") > version("2.9.9"));
+    assert!(version("2.4.10") > version("2.4.9"));
+    for bad in [
+        "",
+        "2.4",
+        "2.4.",
+        "+2.4.0",
+        "2.4.0.1",
+        "2.4.0 ",
+        "4294967296.0.1",
+    ] {
+        assert!(Version::parse(bad).is_err());
+    }
+    check_index_version("2.4.0", None, "2.4.0").unwrap();
+    check_index_version("2.4.0", Some("2.4.0"), "2.5.0").unwrap();
+    check_index_version("2.4.0", Some("2.5.0"), "2.4.0").unwrap();
+    assert!(check_index_version("2.5.0", None, "2.4.0").is_err());
+    assert!(check_index_version("2.4.0", Some("2.3.0"), "2.5.0").is_err());
+
+    let mut label = parse_label(LABEL.as_bytes()).unwrap();
+    let mut full = index();
+    for invalid in [
+        "1.0",
+        "2.3.1",
+        "2.4.1",
+        "2.5.1",
+        "2.6.0",
+        "2.04.0",
+        "3.0.0",
+        "2.5.0\" foo=\"",
+    ] {
+        assert!(parse_label(LABEL.replace(VERSION, invalid).as_bytes()).is_err());
+        label.version = invalid.into();
+        full.version = invalid.into();
+        assert!(write_label(&label).is_err());
+        assert!(write_index(&full).is_err());
+    }
+    assert!(parse_label(LABEL.replace(VERSION, "").as_bytes()).is_err());
+    label.version.clear();
+    full.version.clear();
+    assert_eq!(
+        parse_label(&write_label(&label).unwrap()).unwrap().version,
+        VERSION
+    );
+    assert_eq!(
+        parse_index(&write_index(&full).unwrap()).unwrap().version,
+        VERSION
+    );
+}
+
+#[test]
+fn published_full_editions_preserve_versions_and_reject_newer_features() {
+    for v in ["2.2.0", "2.3.0", "2.4.0", "2.5.0"] {
+        let label = parse_label(LABEL.replace(VERSION, v).as_bytes()).unwrap();
+        assert_eq!(label.version, v);
+        assert_eq!(parse_label(&write_label(&label).unwrap()).unwrap(), label);
+        let mut full = index();
+        full.version = v.into();
+        if v == "2.2.0" {
+            full.locked = false;
+            full.permanently_locked = false;
+        }
+        if matches!(v, "2.2.0" | "2.3.0") {
+            full.policy = None;
+            full.volume_name = "100%".into();
+            full.entries[2].path = "docs/%3A".into();
+            full.entries[2].xattrs.clear();
+            full.entries[2].open_for_write = false;
+        }
+        let xml = String::from_utf8(write_index(&full).unwrap()).unwrap();
+        let copy = parse_index(xml.as_bytes()).unwrap();
+        assert_eq!(copy.version, v);
+        assert_eq!(copy.entries[2].path, full.entries[2].path);
+        assert_eq!(write_index(&copy).unwrap(), xml.as_bytes());
+        if v == "2.2.0" {
+            let lock = xml.replace(
+                "<directory>",
+                "<volumelockstate>locked</volumelockstate><directory>",
+            );
+            assert!(parse_index(lock.as_bytes()).is_err());
+            full.locked = true;
+            assert!(write_index(&full).is_err());
+        }
+        if v == "2.3.0" {
+            for tag in [
+                "<name percentencoded='true'>%3A</name>",
+                "<name>%3A</name><percentencoded>true</percentencoded>",
+                "<name>safe</name><openforwrite>false</openforwrite>",
+            ] {
+                assert!(parse_index(xml.replace("<name>%3A</name>", tag).as_bytes()).is_err());
+            }
+            full.entries[2].open_for_write = true;
+            assert!(write_index(&full).is_err());
+            full.entries[2].open_for_write = false;
+            full.volume_name = "New:Name".into();
+            assert!(write_index(&full).is_err());
+        }
+    }
+    let mut delta = parse_index(DELTA.as_bytes()).unwrap();
+    delta.version = "2.4.0".into();
+    assert!(write_index(&delta).is_err());
+    assert!(parse_index(DELTA.replace(VERSION, "2.4.0").as_bytes()).is_err());
+    let mut full = index();
+    full.previous_incremental = Some(Position {
+        partition: 'y',
+        block: 20,
+    });
+    let xml = String::from_utf8(write_index(&full).unwrap()).unwrap();
+    full.version = "2.4.0".into();
+    assert!(write_index(&full).is_err());
+    assert!(parse_index(xml.replace(VERSION, "2.4.0").as_bytes()).is_err());
+}
+
+#[test]
+fn percent_encoded_controls_round_trip_only_as_name_data() {
+    let mut full = index();
+    full.entries[2].path = "docs/a\u{1}%01\u{1f}".into();
+    full.entries[2].xattrs[0].key = "k\u{b}".into();
+    full.entries[3].symlink = Some("a\u{1}%01\u{1f}".into());
+    for v in ["2.4.0", "2.5.0"] {
+        full.version = v.into();
+        let xml = String::from_utf8(write_index(&full).unwrap()).unwrap();
+        assert!(xml.contains("a%01%2501%1F"));
+        assert!(xml.contains("k%0B"));
+        assert!(!xml.contains(text::encoded_control));
+        let copy = parse_index(xml.as_bytes()).unwrap();
+        assert_eq!(copy.entries[2].path, full.entries[2].path);
+        assert_eq!(copy.entries[2].xattrs, full.entries[2].xattrs);
+        assert_eq!(copy.entries[3].symlink, full.entries[3].symlink);
+        for bad in ["%00", "%2F", "%ff", "%EF%BF%BE"] {
+            assert!(parse_index(xml.replace("%01", bad).as_bytes()).is_err());
+        }
+    }
+    full.comment = Some("not a name\u{1}".into());
+    assert!(write_index(&full).is_err());
+    full.comment = None;
+    full.entries[2].path.push('\0');
+    assert!(write_index(&full).is_err());
+}
+
+#[test]
+fn missing_backup_defaults_to_creation_only_on_complete_entries() {
+    let mut full = index();
+    let original = "2021-08-03T22:43:01.000000000Z";
+    full.entries[1].creation_time = original.into();
+    full.entries[2].creation_time = original.into();
+    full.entries[3].creation_time = original.into();
+    full.entries[3].backup_time = NOW.into();
+    let copy = parse_index(&write_index(&full).unwrap()).unwrap();
+    assert_eq!(copy.entries[1].backup_time, original);
+    assert_eq!(copy.entries[2].backup_time, original);
+    assert_eq!(copy.entries[2].modify_time, NOW);
+    assert_eq!(copy.entries[3].backup_time, NOW);
+
+    let mut delta = parse_index(DELTA.as_bytes()).unwrap();
+    delta.entries[1].creation_time = original.into();
+    let copy = parse_index(&write_index(&delta).unwrap()).unwrap();
+    assert!(copy.entries[1].backup_time.is_empty());
+}
+
+#[test]
+fn directory_attributes_survive_rewrite_and_reject_duplicate_containers() {
+    let mut full = index();
+    full.entries[1].xattrs = full.entries[2].xattrs.clone();
+    let xml = String::from_utf8(write_index(&full).unwrap()).unwrap();
+    let mut copy = parse_index(xml.as_bytes()).unwrap();
+    copy.generation += 1;
+    let next = parse_index(&write_index(&copy).unwrap()).unwrap();
+    assert_eq!(next.entries[1].xattrs, full.entries[1].xattrs);
+    let empty = xml.replace(
+        "<fileuid>1</fileuid>",
+        "<fileuid>1</fileuid><extendedattributes/>",
+    );
+    assert!(
+        parse_index(empty.as_bytes()).unwrap().entries[0]
+            .xattrs
+            .is_empty()
+    );
+    for mark in ["<fileuid>2</fileuid>", "<extendedattributes/>"] {
+        let duplicate = empty.replace(mark, &format!("{mark}<extendedattributes/>"));
+        assert!(parse_index(duplicate.as_bytes()).is_err());
+    }
+}
+
+#[test]
 fn unordered_foreign_label_retains_extension_mixed_text() {
     let label = parse_label(LABEL.as_bytes()).unwrap();
     assert!(label.compression);

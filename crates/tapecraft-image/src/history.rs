@@ -59,6 +59,7 @@ fn overlay(mut base: Index, delta: &Index) -> Result<Index> {
         return Err("Cannot safely apply unknown incremental index extensions.".into());
     }
     base.entries = tree.into_values().collect();
+    base.version.clone_from(&delta.version);
     base.generation = delta.generation;
     base.update_time.clone_from(&delta.update_time);
     base.volume_name.clone_from(&delta.volume_name);
@@ -122,7 +123,10 @@ impl Volume {
         let mut data_tip = 0;
         for (is_data, chain) in [(true, data), (false, index)] {
             let mut last_generation = 0;
+            let mut last_version = None;
             for x in chain {
+                check_index_version(&parts[0].label.version, last_version.as_deref(), &x.version)?;
+                last_version = Some(x.version.clone());
                 let n = x.generation;
                 if n < last_generation || (!is_data && x.incremental) {
                     return Err(
@@ -218,6 +222,11 @@ impl Volume {
         }
         let mut prior: Option<&Index> = None;
         for current in states.values() {
+            check_index_version(
+                &parts[0].label.version,
+                prior.map(|p| p.version.as_str()),
+                &current.version,
+            )?;
             if let Some(prev) = prior
                 && ((prev.allow_policy_update == Some(false)
                     && (current.allow_policy_update != Some(false)

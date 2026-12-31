@@ -171,12 +171,13 @@ fn prepare(
     let item = change.item_path;
     if matches!(change.kind, "delete" | "rename" | "replace") {
         let old = tree.get(item).ok_or("No such LTFS item.")?;
-        if old.readonly || (change.kind == "replace" && (old.directory || old.symlink.is_some())) {
+        if change.kind == "replace" && (old.directory || old.symlink.is_some()) {
             return Err("Read-only item or invalid replacement.".into());
         }
         if tree.values().any(|e| {
             under(&e.path, item)
-                && (e.readonly || e.xattrs.iter().any(|a| a.key.contains("spannedFile")))
+                && ((e.readonly && e.symlink.is_none())
+                    || e.xattrs.iter().any(|a| a.key.contains("spannedFile")))
         }) {
             return Err("Cannot change a read-only or spanned item.".into());
         }

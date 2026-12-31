@@ -2,10 +2,12 @@
 use super::{FIELD_LIMIT, INVALID, LIMIT, MAX_PATH, Result};
 use unicode_normalization::is_nfc;
 
+fn xml_character(c: char) -> bool {
+    matches!(c, '\t' | '\r' | '\n' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..)
+}
+
 pub(super) fn check_string(s: &str) -> Result<()> {
-    if !is_nfc(s) || s.chars().any(|c| {
-        !matches!(c, '\t' | '\r' | '\n' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..)
-    }) {
+    if !is_nfc(s) || !s.chars().all(xml_character) {
         return Err("Expected NFC Unicode text valid in XML 1.0.".into());
     }
     Ok(())
@@ -55,8 +57,20 @@ pub(super) enum Name {
     Target,
 }
 
+// Annex G.1 allows C0 controls other than NUL as percent triplets. They
+// must never enter literal XML, ordinary strings or host path operations.
+pub(super) fn encoded_control(c: char) -> bool {
+    matches!(c, '\u{1}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}')
+}
+
 pub(super) fn check_name(value: &str, kind: Name) -> Result<()> {
-    check_string(value)?;
+    if !is_nfc(value)
+        || !value
+            .chars()
+            .all(|c| xml_character(c) || encoded_control(c))
+    {
+        return Err("Invalid LTFS name character or normalization.".into());
+    }
     if matches!(kind, Name::Target) {
         return if !value.is_empty() && value.len() <= MAX_PATH {
             Ok(())

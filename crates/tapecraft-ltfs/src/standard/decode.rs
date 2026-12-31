@@ -4,14 +4,14 @@ use super::xmltree::{Node, boolean, document};
 use super::*;
 
 pub fn parse_label(xml: &[u8]) -> Result<Label> {
-    let mut root = document(xml, LABEL_LIMIT)?;
+    let (mut root, version, _) = document(xml, LABEL_LIMIT)?;
     if root.name != "ltfslabel" {
         return Err("Expected an LTFS label.".into());
     }
     let mut location = root.required("location")?;
     let mut partitions = root.required("partitions")?;
     let label = Label {
-        version: VERSION.into(),
+        version,
         creator: root.field("creator")?,
         format_time: root.field("formattime")?,
         uuid: root.field("volumeuuid")?,
@@ -37,17 +37,20 @@ fn position(mut node: Node) -> Result<Position> {
     Ok(result)
 }
 
-fn name(mut node: Node, kind: Name) -> Result<String> {
-    let encoded = node
-        .attr("percentencoded")?
-        .as_deref()
-        .map(boolean)
-        .transpose()?
-        .unwrap_or(false);
+fn name(mut node: Node, kind: Name, version: Version) -> Result<String> {
+    // The deprecated 2.3 sibling element is rejected as a misplaced tag.
+    // Never interpret an unmarked literal percent as an encoding.
+    let encoded = version >= Version::V2_4
+        && node
+            .attr("percentencoded")?
+            .as_deref()
+            .map(boolean)
+            .transpose()?
+            .unwrap_or(false);
     text::decode_name(node.scalar()?, encoded, kind)
 }
 
-fn policy(mut node: Node) -> Result<Policy> {
+fn policy(mut node: Node, version: Version) -> Result<Policy> {
     let mut criteria = node
         .required("indexpartitioncriteria")?
         .children()?
@@ -65,18 +68,18 @@ fn policy(mut node: Node) -> Result<Policy> {
         if child.name != "name" {
             return Err(INVALID.into());
         }
-        policy.names.push(name(child, Name::Pattern)?);
+        policy.names.push(name(child, Name::Pattern, version)?);
     }
     Ok(policy)
 }
 
-fn attributes(node: Node) -> Result<Vec<Xattr>> {
+fn attributes(node: Node, version: Version) -> Result<Vec<Xattr>> {
     let mut attrs = Vec::new();
     for mut item in node.children()? {
         if item.name != "xattr" {
             return Err(INVALID.into());
         }
-        let key = name(item.required("key")?, Name::Key)?;
+        let key = name(item.required("key")?, Name::Key, version)?;
         let mut value = item.required("value")?;
         item.finish()?;
         let binary = match value.attr("type")?.as_deref() {
@@ -131,6 +134,7 @@ fn time(node: &mut Node, name: &str, incremental: bool) -> Result<String> {
 fn object(
     index: &mut Index,
     mut node: Node,
+    version: Version,
     parent: Option<usize>,
     budget: &mut usize,
 ) -> Result<()> {
@@ -140,7 +144,7 @@ fn object(
         _ => return Err("Invalid LTFS directory contents.".into()),
     };
     let path = if let Some(i) = parent {
-        let leaf = name(node.required("name")?, Name::Component)?;
+        let leaf = name(node.required("name")?, Name::Component, version)?;
         let base = &index.entries[i].path;
         if base.is_empty() {
             leaf
@@ -148,7 +152,7 @@ fn object(
             format!("{base}/{leaf}")
         }
     } else {
-        index.volume_name = name(node.required("name")?, Name::Volume)?;
+        index.volume_name = name(node.required("name")?, Name::Volume, version)?;
         String::new()
     };
     *budget = budget.checked_sub(path.len()).ok_or(LIMIT)?;
@@ -192,7 +196,7 @@ fn object(
     };
     if let Some(attrs) = node.take("extendedattributes")? {
         presence.xattrs = true;
-        entry.xattrs = attributes(attrs)?;
+        entry.xattrs = attributes(attrs, version)?;
     }
 
     let mut children = Vec::new();
@@ -207,6 +211,7 @@ fn object(
         presence.length = length.is_some();
         entry.length = length.unwrap_or_default();
         if let Some(flag) = node.take("openforwrite")? {
+            version.check_open_for_write()?;
             presence.open_for_write = true;
             entry.open_for_write = flag.flag()?;
         }
@@ -218,7 +223,7 @@ fn object(
             if presence.extents {
                 return Err("LTFS links cannot also have extents.".into());
             }
-            entry.symlink = Some(name(target, Name::Target)?);
+            entry.symlink = Some(name(target, Name::Target, version)?);
         }
     }
     if delta {
@@ -228,22 +233,27 @@ fn object(
     let here = index.entries.len();
     index.entries.push(entry);
     for child in children {
-        object(index, child, Some(here), budget)?;
+        object(index, child, version, Some(here), budget)?;
     }
     Ok(())
 }
 
 pub fn parse_index(xml: &[u8]) -> Result<Index> {
-    let mut root = document(xml, MAX_INDEX_BYTES)?;
+    let (mut root, value, version) = document(xml, MAX_INDEX_BYTES)?;
     let incremental = match root.name.as_str() {
         "ltfsindex" => false,
         "ltfsincrementalindex" => true,
         _ => return Err("Expected a full or incremental LTFS index.".into()),
     };
+    let previous_incremental = root.take("previousincrementallocation")?;
     let lock = root
         .take("volumelockstate")?
         .map(Node::scalar)
         .transpose()?;
+    version.check_index_fields(
+        incremental || previous_incremental.is_some(),
+        lock.is_some(),
+    )?;
     let (locked, permanently_locked) = match lock.as_deref() {
         None | Some("unlocked") => (false, false),
         Some("locked") => (true, false),
@@ -253,7 +263,7 @@ pub fn parse_index(xml: &[u8]) -> Result<Index> {
     let tree = root.required("directory")?;
     let mut index = Index {
         incremental,
-        version: VERSION.into(),
+        version: value,
         creator: root.field("creator")?,
         uuid: root.field("volumeuuid")?,
         comment: root.take("comment")?.map(Node::scalar).transpose()?,
@@ -264,16 +274,16 @@ pub fn parse_index(xml: &[u8]) -> Result<Index> {
             .take("previousgenerationlocation")?
             .map(position)
             .transpose()?,
-        previous_incremental: root
-            .take("previousincrementallocation")?
-            .map(position)
-            .transpose()?,
+        previous_incremental: previous_incremental.map(position).transpose()?,
         allow_policy_update: if incremental {
             None
         } else {
             Some(root.required("allowpolicyupdate")?.flag()?)
         },
-        policy: root.take("dataplacementpolicy")?.map(policy).transpose()?,
+        policy: root
+            .take("dataplacementpolicy")?
+            .map(|node| policy(node, version))
+            .transpose()?,
         highest_uid: root.number("highestfileuid")?,
         locked,
         permanently_locked,
@@ -281,7 +291,7 @@ pub fn parse_index(xml: &[u8]) -> Result<Index> {
         ..Index::default()
     };
     let mut budget = MAX_INDEX_BYTES;
-    object(&mut index, tree, None, &mut budget)?;
+    object(&mut index, tree, version, None, &mut budget)?;
     check_tree(&index)?;
     Ok(index)
 }

@@ -1,6 +1,6 @@
 //! Small bounded, order-independent XML record layer for Annexes A and B.
 //! No DTD, external resources, non-UTF-8 encodings or processing instructions.
-use super::{Extension, FIELD_LIMIT, INVALID, LIMIT, MAX_DEPTH, MAX_NODES, Result, VERSION};
+use super::{Extension, FIELD_LIMIT, INVALID, LIMIT, MAX_DEPTH, MAX_NODES, Result, Version};
 use xml::attribute::OwnedAttribute;
 use xml::common::XmlVersion;
 use xml::reader::{ParserConfig, XmlEvent};
@@ -19,7 +19,7 @@ fn whitespace(c: char) -> bool {
     matches!(c, '\r' | '\n' | ' ' | '\t')
 }
 
-pub(super) fn document(bytes: &[u8], limit: usize) -> Result<Node> {
+pub(super) fn document(bytes: &[u8], limit: usize) -> Result<(Node, String, Version)> {
     if bytes.len() > limit {
         return Err(LIMIT.into());
     }
@@ -101,11 +101,10 @@ pub(super) fn document(bytes: &[u8], limit: usize) -> Result<Node> {
     }
     let mut root = doc.children.pop().ok_or(INVALID)?;
     doc.finish()?;
-    if root.attr("version")?.as_deref() != Some(VERSION) {
-        return Err("Unsupported or missing LTFS XML version.".into());
-    }
+    let value = root.attr("version")?.ok_or("Missing LTFS XML version.")?;
+    let version = Version::supported(&value)?;
     root.container()?;
-    Ok(root)
+    Ok((root, value, version))
 }
 
 impl Node {
@@ -230,6 +229,7 @@ impl Node {
                     | "contents"
                     | "fileuid"
                     | "name"
+                    | "percentencoded"
                     | "creationtime"
                     | "changetime"
                     | "modifytime"
