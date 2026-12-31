@@ -5,7 +5,9 @@ use serde::Serialize;
 use xml::attribute::OwnedAttribute;
 use xml::reader::{EventReader, ParserConfig, XmlEvent};
 
+pub mod coherency;
 mod layout;
+pub mod standard;
 pub use layout::{BLOCK, Payload, Plan, plan, read_plan, validate_volume};
 
 pub const MAX_INDEX_BYTES: usize = 64 * 1024 * 1024;
