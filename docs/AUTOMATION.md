@@ -59,7 +59,7 @@ The `cartridge_status` result includes `details.drive`, `media` and `matrix`.
 
 The desktop starts with compression off. CLI and MCP must supply `compression` as `off` or `hardware` and `confirmation` exactly as `WRITE BLANK LTO-8`. The CLI runs locally without a second prompt. MCP also requires the startup grant below. No append, WORM writing, encryption or software compression is available.
 
-`index_tape` returns `tape_index` metadata. `read_tape` and the separate read session after `write_tape` check payload hashes and return `tape_readback`. Both readers require the [initial TapeCraft layout](../crates/tapecraft-archive/README.md). Nothing ejects the tape automatically. Same-load verification cannot establish recovery after reload.
+`index_tape` returns `tape_index` metadata. `read_tape` and the separate read session after `write_tape` check payload hashes and return `tape_readback`. Direct access, selective restore and catalog search require the 0.1.3 [initial TapeCraft layout](../crates/tapecraft-archive/README.md). Nothing ejects the tape automatically. Same-load verification cannot establish recovery after reload.
 
 ## Tape identity and local search
 

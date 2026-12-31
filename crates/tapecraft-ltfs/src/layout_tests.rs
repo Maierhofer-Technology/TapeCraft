@@ -15,12 +15,12 @@ fn text(xml: &[u8]) -> &str {
 }
 
 #[test]
-fn writer_uses_package_version_and_reader_preserves_legacy_bytes() {
+fn writer_uses_package_version_and_rejects_pre_release_layouts() {
     let current = format!(
         "<creator>Maierhofer TapeCraft {} - macOS - tapecraft</creator>",
         env!("CARGO_PKG_VERSION")
     );
-    let published = "<creator>Maierhofer TapeCraft 0.1.2 - macOS - tapecraft</creator>";
+    let preview = "<creator>Maierhofer TapeCraft 0.1.2 - macOS - tapecraft</creator>";
     for compression in [false, true] {
         let p = plan(
             ID,
@@ -29,25 +29,20 @@ fn writer_uses_package_version_and_reader_preserves_legacy_bytes() {
             &[file("example", 1)],
             compression,
             "SYN001",
-            "Legacy",
+            "Writer test",
         )
         .unwrap();
         let rewrite = |xml: &[u8], creator: &str| {
             assert!(text(xml).contains(&current));
             text(xml).replacen(&current, creator, 1).into_bytes()
         };
-        let a = rewrite(&p.label_a, published);
-        let b = rewrite(&p.label_b, published);
-        let index = rewrite(&p.index_a, published);
-        let (legacy, _, _) = read_plan(&p.vol1, &a, &b, &index).unwrap();
-        assert_eq!(legacy.label_a, a);
-        assert_eq!(legacy.label_b, b);
-        assert_eq!(legacy.index_a, index);
-        assert_eq!(legacy.index_b, rewrite(&p.index_b, published));
-        if current != published {
-            assert!(read_plan(&p.vol1, &a, &p.label_b, &index).is_err());
-            assert!(read_plan(&p.vol1, &a, &b, &p.index_a).is_err());
-        }
+        let a = rewrite(&p.label_a, preview);
+        let b = rewrite(&p.label_b, preview);
+        let index = rewrite(&p.index_a, preview);
+        assert!(read_plan(&p.vol1, &a, &b, &index).is_err());
+        assert!(read_plan(&p.vol1, &a, &p.label_b, &index).is_err());
+        assert!(read_plan(&p.vol1, &a, &b, &p.index_a).is_err());
+        assert!(read_plan(&p.vol1, &p.label_a, &p.label_b, &p.index_a).is_ok());
         let unknown = "<creator>Maierhofer TapeCraft unknown - macOS - tapecraft</creator>";
         assert!(
             read_plan(

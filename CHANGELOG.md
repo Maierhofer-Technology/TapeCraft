@@ -1,6 +1,6 @@
 # TapeCraft 0.1.3
 
-This release includes the local 0.1.2 trials. There was no public 0.1.2 package. The direct reader and offline catalog retain the original 0.1.2 profile.
+This is the first public direct tape format. Direct access and the offline catalog reject the unpublished 0.1.2 layout. Keep earlier media write-protected.
 
 - Export file and folder references from the offline catalog. Review Finder selections and restore a verified subset from the matching tape. This first implementation reads the entire generation.
 - Place the close control inside each idle tab and outline editable text fields in gray. Clarify what a directory archive contains.

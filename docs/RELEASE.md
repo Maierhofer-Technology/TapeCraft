@@ -6,7 +6,7 @@
 4. Check the notices against the native Cargo tree, including packages using shared terms and bundled font licenses. Unpack into a new directory. Check `codesign --verify --deep --strict`, the bundle version, the binary's version and the SHA-256 sidecar. Scan the entire candidate for personal paths and credentials. Do not ship the preview render executable, private evidence or build caches.
 5. For an authorized release tag the exact reviewed commit with `vX.Y.Z`. Push the tag and publish the verified asset and checksums from that tag. Download or stream back the assets and compare digests. Record any target without a published package. Do not move an existing release tag.
 6. Install the verified bundle under Applications only if authorized. Exit prior instances first. For an update move the previous app aside for rollback. Recheck signing and run the installed CLI and MCP. To revert, quit, restore the previous bundle and check its version. Archives stay in the operator's chosen folders.
-7. Update the handoff. Keep the prior archive reader and compatibility record when changing file formats. Remove isolated build output after verification. Never remove an operator's data, shared caches or an active build.
+7. Update the handoff. Document any format break and add rejection or migration tests. Preserve readers for previously published formats. Remove isolated build output after verification. Never remove an operator's data, shared caches or an active build.
 
 The binary distribution is for Apple silicon. Windows and Linux source builds and tests use the same Rust lockfile. No other OS installer is part of this release.
 

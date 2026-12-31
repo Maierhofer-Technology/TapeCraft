@@ -27,6 +27,8 @@ The archive panels work on folders on disk or mounted volumes. Select the folder
 
 ## Tape support in 0.1.3
 
+**Format boundary.** Direct tape operations and offline catalog loading require the 0.1.3 initial layout. The unpublished 0.1.2 layout is unsupported. Keep earlier media write-protected and separate from new test cartridges.
+
 On macOS, Windows and Linux, open **Check media → Check generations** to compare LTO-5 through LTO-10 and M8 without querying a cartridge. On macOS, select a drive in **Check media** and click **Read cartridge** for a status snapshot and compatibility table. Repeat after changing media. Counters cannot prove a tape is blank.
 
 All three platforms can use folders on an externally mounted LTFS volume. **Index volume** saves a file list to a new folder. Choose a separate disk. **Copy files** copies ordinary files and checks SHA-256 through the filesystem, which may return cached data. **Read LTFS index** previews an exported Full Index XML file. These operations leave mounting and on-tape index management to the external software.

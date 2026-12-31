@@ -12,7 +12,9 @@ comparisons, exported index previews and folder operations.
 
 ## Reading a previously written TapeCraft tape
 
-For TapeCraft 0.1.2 and 0.1.3 initial volumes, close other tape software and load the write-protected cartridge. Choose **Index tape**, compare the six-character ID, name and UUID, then use **Read tape** with a new destination. No prior catalog is needed. If you have an exported selection document, use [Restore item](AUTOMATION.md#finder-and-file-manager-references) instead. A selection still requires a sequential full read. Verify against independent digests. Never use **Write tape** for recovery.
+The 0.1.2 development layout is unsupported. A rejection is no indication of empty media. Leave old tapes write-protected. Use a separate catalog directory for this release.
+
+For TapeCraft 0.1.3 initial volumes, close other tape software and load the write-protected cartridge. Choose **Index tape**, compare the six-character ID, name and UUID, then use **Read tape** with a new destination. No prior catalog is needed. If you have an exported selection document, use [Restore item](AUTOMATION.md#finder-and-file-manager-references) instead. A selection still requires a sequential full read. Verify against independent digests. Never use **Write tape** for recovery.
 
 ## Direct LTFS trial on macOS
 

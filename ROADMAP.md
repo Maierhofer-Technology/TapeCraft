@@ -6,7 +6,7 @@ The device policy covers LTO-5 and later with one integrated implementation per 
 | --- | --- |
 | 0.1.0 · Software preview | The same commands work in egui, CLI and stdio MCP. Restore local files and detect corruption. Keep generated recovery fixtures in tests only. |
 | 0.1.1 · Adapter setup | [Local PCI controller and driver checks](docs/ADAPTERS.md), per-OS guidance and an independent tape inventory across all three interfaces. |
-| [0.1.3](https://github.com/Maierhofer-Technology/TapeCraft/milestone/1) | Includes the local 0.1.2 trial. Deduplicate drive inventory on macOS, inspect cartridge status, export offline references and restore selections. Restrict direct LTFS writes to [new, blank LTO-8 RW test media on macOS](docs/RECOVERY.md). |
+| [0.1.3](https://github.com/Maierhofer-Technology/TapeCraft/milestone/1) | First public direct tape layout. The earlier 0.1.2 trial format is excluded. Deduplicate drive inventory on macOS, inspect cartridge status, export offline references and restore selections. Restrict direct LTFS writes to [new, blank LTO-8 RW test media on macOS](docs/RECOVERY.md). |
 | Device coverage | Validate drive selection, write protection, filemarks, position and disconnect behavior. Add physical status and transport on Windows and Linux separately. Extend direct support beyond LTO-8 only with evidence. |
 | Independent interchange | Read independently created LTFS volumes from a write-protected cartridge. Check TapeCraft media in an independent reader. Rebuild a local catalog from media. |
 | Verified writes | Use expendable media, explicit operator authorization, clean termination, capacity handling and independent reload on another OS. Validate hardware encryption and key recovery separately. |

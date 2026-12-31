@@ -484,9 +484,9 @@ mod tests {
     }
 
     #[test]
-    fn legacy_012_stream_and_catalog_keep_the_original_creator() {
+    fn pre_release_stream_is_rejected_before_taking_payloads() {
         let root = tempfile::tempdir().unwrap();
-        let (manifest, current, mut blocks) = record(&root.path().join("source"));
+        let (_, _, mut blocks) = record(&root.path().join("source"));
         let creator = format!(
             "<creator>Maierhofer TapeCraft {} ",
             env!("CARGO_PKG_VERSION")
@@ -505,20 +505,10 @@ mod tests {
         assert_eq!(rewritten, 4);
         let mut stream = blocks.into_iter();
         let mut next = || stream.next().ok_or_else(|| "unexpected end".to_owned());
-        let generation = read_index(&mut next).unwrap();
-        let (read, pending, _) =
-            read_files(&mut next, &generation, None, Some(&manifest), None).unwrap();
-        pending.commit();
-        assert_eq!(manifest, read);
-        assert!(stream.next().is_none());
-        if env!("CARGO_PKG_VERSION") != "0.1.2" {
-            assert_ne!(generation.plan, current);
-        }
-        tapecraft_catalog::save(root.path(), &generation.plan, Some(&read)).unwrap();
-        let result = tapecraft_catalog::search(root.path(), "hello", 1).unwrap();
-        assert_eq!(result["match_count"], 1);
-        assert_eq!(result["preview"][0]["verified"], true);
-        assert_eq!(result["preview"][0]["volume_uuid"], ID);
+        assert!(read_index(&mut next).is_err());
+        // The next record is still the archive manifest, followed by the payload.
+        assert!(next().unwrap().starts_with(b"{"));
+        assert_eq!(next().unwrap(), b"example");
     }
 
     #[test]

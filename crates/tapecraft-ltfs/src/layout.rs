@@ -14,9 +14,6 @@ const CREATOR: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     " - macOS - tapecraft"
 );
-// Preserve the writer's exact identity when rebuilding both indexes for
-// verification. Only explicitly compatible layouts may be read.
-const LEGACY_CREATOR: &str = "Maierhofer TapeCraft 0.1.2 - macOS - tapecraft";
 const HEADER: &str = r#"<?xml version="1.0" encoding="UTF-8"?>"#;
 const LIMIT: &str = "Initial LTFS layout exceeds the metadata limits.";
 const UNKNOWN: &str = "Expected a supported initial TapeCraft LTFS layout.";
@@ -83,26 +80,6 @@ pub fn plan(
     volume_id: &str,
     volume_name: &str,
 ) -> Result<Plan, String> {
-    render(
-        uuid,
-        timestamp,
-        directories,
-        files,
-        compression,
-        (volume_id, volume_name),
-        CREATOR,
-    )
-}
-
-fn render(
-    uuid: &str,
-    timestamp: &str,
-    directories: &[String],
-    files: &[Payload],
-    compression: bool,
-    (volume_id, volume_name): (&str, &str),
-    creator: &str,
-) -> Result<Plan, String> {
     validate_volume(volume_id, volume_name)?;
     if !valid_uuid(uuid) || !valid_time(timestamp) {
         return Err("Invalid LTFS UUID or UTC timestamp.".into());
@@ -155,7 +132,7 @@ fn render(
         format!(
             r#"{HEADER}
 <ltfslabel version="2.5.0">
-<creator>{creator}</creator>
+<creator>{CREATOR}</creator>
 <formattime>{timestamp}</formattime>
 <volumeuuid>{uuid}</volumeuuid>
 <location><partition>{partition}</partition></location>
@@ -189,7 +166,7 @@ fn render(
         format!(
             r#"{HEADER}
 <ltfsindex version="2.5.0">
-<creator>{creator}</creator>
+<creator>{CREATOR}</creator>
 <volumeuuid>{uuid}</volumeuuid>
 <generationnumber>1</generationnumber>
 <updatetime>{timestamp}</updatetime>
@@ -389,9 +366,13 @@ pub fn read_plan(
     {
         return Err(UNKNOWN.into());
     }
-    let creator = scan.text()?;
-    if ![CREATOR, LEGACY_CREATOR].contains(&creator.as_str()) {
-        return Err(UNKNOWN.into());
+    if scan.text()? != CREATOR {
+        return Err(concat!(
+            "Unsupported LTFS creator. Direct access requires a TapeCraft ",
+            env!("CARGO_PKG_VERSION"),
+            " initial volume. Leave the tape unchanged."
+        )
+        .into());
     }
     let (mut uuid, mut time) = (String::new(), String::new());
     let mut tree = Decoded {
@@ -420,14 +401,14 @@ pub fn read_plan(
     // In this profile file UIDs reflect physical order, even for empty files.
     tree.files.sort_unstable_by_key(|(uid, _)| *uid);
     let files: Vec<_> = tree.files.into_iter().map(|(_, file)| file).collect();
-    let result = render(
+    let result = plan(
         &uuid,
         &time,
         &tree.directories,
         &files,
         compression,
-        (volume_id, &tree.volume_name),
-        &creator,
+        volume_id,
+        &tree.volume_name,
     )?;
     if result.vol1 != vol1
         || result.label_a != label_a
