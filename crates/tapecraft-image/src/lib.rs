@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use tapecraft_archive::{self as archive, Output};
 use tapecraft_ltfs::{BLOCK, standard::*};
-pub use update::{Change, apply, create, plan};
+pub use update::{Change, apply, create, create_version, plan};
 
 type Result<T> = std::result::Result<T, String>;
 const HASH: &str = "ltfs.hash.sha256sum";

@@ -9,7 +9,7 @@ fn fixture() -> (TempDir, PathBuf, PathBuf) {
     fs::create_dir_all(src.join("empty")).unwrap();
     fs::write(src.join("first"), b"first payload").unwrap();
     let root = dir.path().join("original");
-    create(&src, "ARC001", "Test", &root).unwrap();
+    create_version(&src, "ARC001", "Test", &root, "2.5.0").unwrap();
     (dir, src, root)
 }
 

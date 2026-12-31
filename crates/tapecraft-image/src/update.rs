@@ -527,6 +527,21 @@ fn attach(into: &mut Value, details: Value) {
 }
 
 pub fn create(source: &Path, id: &str, name: &str, dest: &Path) -> Result<Value> {
+    create_version(source, id, name, dest, "2.4.0")
+}
+
+/// Select the minimum XML format for a fresh offline volume. Keep the label
+/// and both initial Full Index versions identical. Never relabel an update.
+pub fn create_version(
+    source: &Path,
+    id: &str,
+    name: &str,
+    dest: &Path,
+    version: &str,
+) -> Result<Value> {
+    if !matches!(version, "2.4.0" | "2.5.0") {
+        return Err("Choose LTFS XML version 2.4.0 or 2.5.0.".into());
+    }
     tapecraft_ltfs::validate_volume(id, name)?;
     let source = archive::canonical_directory(source)?;
     let change = Change {
@@ -536,6 +551,7 @@ pub fn create(source: &Path, id: &str, name: &str, dest: &Path) -> Result<Value>
         new_path: "",
     };
     let label = Label {
+        version: version.into(),
         creator: creator(),
         format_time: timestamp()?,
         uuid: uuid()?,
@@ -545,6 +561,7 @@ pub fn create(source: &Path, id: &str, name: &str, dest: &Path) -> Result<Value>
         ..Label::default()
     };
     let index = Index {
+        version: version.into(),
         uuid: label.uuid.clone(),
         generation: 1,
         volume_name: name.into(),

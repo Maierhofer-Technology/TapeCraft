@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # CI only. No reference code, patches or binaries enter the workspace.
 set -euo pipefail
-test "$GITHUB_ACTIONS" = true
-build=$(mktemp -d "$RUNNER_TEMP/ltfs-build.XXXXXX")
-prefix=$(mktemp -d "$RUNNER_TEMP/ltfs-tools.XXXXXX")
+build=$(mktemp -d)
+prefix=${1:?supply an empty installation directory}
+test ! -e "$prefix"
 cd "$build"
 # LinearTapeFileSystem/ltfs v2.4.9.1-10524
 rev=ac2db528faad7109e03c6cee772f224fd99ea1f7
@@ -21,6 +21,3 @@ exec 3>&1
   make install
 } >build.log 2>&1
 trap - ERR
-echo "$prefix/bin" >>"$GITHUB_PATH"
-echo "$prefix/sbin" >>"$GITHUB_PATH"
-echo "LD_LIBRARY_PATH=$prefix/lib" >>"$GITHUB_ENV"
