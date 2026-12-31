@@ -32,7 +32,7 @@ The archive panels work on folders on disk or mounted volumes. Select the folder
 
 **Create LTFS** records an ordinary directory tree in two partition files. **Browse LTFS** rebuilds the history from those files alone. **Plan LTFS update** previews adding a weekly folder, editing an item or recovering the last confirmed pair. **Apply LTFS update** rechecks the approved plan and writes a new copy. **Restore LTFS** reads a selected version, file or subtree. **Restore spanned file** reassembles a segmented file from a complete set. All six commands are local and unencrypted. Keep separate storage for originals and results.
 
-The pair preserves LTFS records and filemarks using SIMH framing. It requires a record-aware reader. No native mount, cartridge capture or independent LTFS certification is included. [Examples and limits](docs/LTFS-IMAGES.md).
+New offline pairs default to XML **2.4.0** for [two-way exchange with the open LTFS reference software](docs/LTFS-REFERENCE.md). XML **2.5.0** is available for compatible writers. The pair preserves LTFS records and filemarks using SIMH framing. It requires a record-aware reader. No native mount, cartridge capture or independent LTFS certification is included. [Examples and limits](docs/LTFS-IMAGES.md).
 
 ## Direct tape support
 

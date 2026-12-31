@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check the LTFS coverage ledger offline. No devices, GitHub or test execution."""
 
+import ast
 import collections
 from pathlib import Path
 import re
@@ -20,7 +21,7 @@ FACETS = """
 6 mapping
 10 scope interrupt
 2.1 version
-2.2 compat consistent baseline actions ordinary physical weekly exchange
+2.2 compat consistent baseline actions ordinary physical weekly exchange virtual
 5.1 mapping
 5.2 objects
 5.2.1 label
@@ -149,10 +150,17 @@ def check(text):
         if key in evidence:
             errors.append(f"duplicate evidence definition {key}")
         source = (MATRIX.parent / links.get(key, "")).resolve()
-        if ROOT / "crates" not in source.parents or not source.is_file():
-            errors.append(f"{key} needs a local source link under crates/")
+        reference = source == ROOT / "scripts" / "check-reference.py"
+        if (ROOT / "crates" not in source.parents and not reference) or not source.is_file():
+            errors.append(f"{key} needs a local source link")
             continue
         code = source.read_text(encoding="utf-8")
+        if reference:
+            if not any(isinstance(node, ast.FunctionDef) and node.name == symbol
+                       for node in ast.parse(code).body):
+                errors.append(f"{key} missing reference test {symbol}")
+            evidence[key] = "reference"
+            continue
         if source.suffix == ".rs":
             pattern = rf"^\s*#\[test\]\s*(?:#\[[^\n]+\]\s*)*fn {symbol}\s*\("
             kind = "test"
@@ -181,7 +189,7 @@ def check(text):
         if key in seen or key not in KEYS:
             errors.append(f"line {line} duplicate or unregistered fixture {key}")
         seen.add(key)
-        if rule not in {"M", "C", "O", "R", "I", "T"} or os not in {"All", "Mac", "Lab"}:
+        if rule not in {"M", "C", "O", "R", "I", "T"} or os not in {"All", "Mac", "Lab", "Linux"}:
             errors.append(f"{key} invalid rule or OS target")
         if any(len(x) < 4 or x.lower() in {"todo", "none", "pending"}
                for x in (read, write, positive, negative)) or positive == negative:
@@ -199,7 +207,10 @@ def check(text):
             if name not in evidence:
                 errors.append(f"{key} missing evidence {name}")
         used.update(names)
-        if "P" in status and not any(evidence.get(n) == "test" for n in names):
+        if key == "2.2.virtual" and (os != "Linux" or not all(
+                evidence.get(n) == "reference" and n in names for n in ("exchange", "floor", "corrupt"))):
+            errors.append("virtual interchange requires both directions and negative checks")
+        if "P" in status and not any(evidence.get(n) in ("test", "reference") for n in names):
             errors.append(f"{key} partial coverage needs a linked test")
         if "S" in status and not any(evidence.get(n) == "source" for n in names):
             errors.append(f"{key} source-only coverage needs a code pointer")

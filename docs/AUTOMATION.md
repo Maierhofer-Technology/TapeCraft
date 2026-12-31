@@ -31,7 +31,7 @@ On Linux use the built `tapecraft` executable. On Windows use `tapecraft.exe`. T
 | read_tape | drive_id, destination, optional catalog | Moves tape and restores the initial TapeCraft generation to a new folder with SHA-256 checks. |
 | index_volume | source, destination | Lists folders, file paths and sizes in `catalog.json` without reading file contents. |
 | inspect_ltfs_index | index_file | Previews an exported LTFS label or index without extraction. |
-| create_ltfs | source, volume_id, volume_name, destination | Create and verify a local LTFS partition pair from ordinary files. |
+| create_ltfs | source, volume_id, volume_name, destination, optional xml_version | Create and verify a local LTFS partition pair from ordinary files. |
 | browse_ltfs | image, generation, query, page | Reconstruct an offline generation and inspect attributes, 50 items at a time. |
 | restore_ltfs | image, generation, item_path, destination | Restore one file, subtree or entire generation into a new folder. |
 | restore_spanned_ltfs | image, item_path, destination | Assemble one segmented file from a parent folder of volume pairs. |
@@ -51,7 +51,7 @@ Use absolute paths. A destination must be new with a writable, existing parent o
 
 See the [workflow and CLI examples](LTFS-IMAGES.md). All six image tools have `physical_io=false`. An image is a local directory containing both partition files, except when assembling a spanned file. Pass `generation` as a decimal string or an empty string for the latest confirmed state. Use an empty query for all paths and a positive integer page. Inspect `consistent`, `warning` and `generations`. Browse returns read-only `ltfs` projections for the selected checkpoint and for individual entries. An absent value means unknown or inapplicable. Stored xattrs never trigger actions. Access checks on both roots apply independently of any device grants.
 
-Supply every field. `change` accepts `append`, `add`, `replace`, `rename`, `delete` and `recover`. Leave unused paths empty. Only `apply_ltfs` accepts the lowercase 64-digit plan ID and a new destination. The ID binds the input and reviewed action. It is not a password or a drive permission. The reviewed generation is `previous_generation` for ordinary updates, with projected totals for the new `generation`. Recovery retains the confirmed generation and reports excluded bytes. Check `verified_index_hashes` separately from local readback.
+For `create_ltfs`, supply `xml_version` as `"2.4.0"` (default for [reference exchange](LTFS-REFERENCE.md)) or `"2.5.0"`. Updates retain the current edition. Supply all other fields. `change` accepts `append`, `add`, `replace`, `rename`, `delete` and `recover`. Leave unused paths empty. Only `apply_ltfs` accepts the lowercase 64-digit plan ID and a new destination. The ID binds the input and reviewed action. It is not a password or a drive permission. The reviewed generation is `previous_generation` for ordinary updates, with projected totals for the new `generation`. Recovery retains the confirmed generation and reports excluded bytes. Check `verified_index_hashes` separately from local readback. The count covers each stored CRC-32, MD5, SHA-1, SHA-256 and SHA-512 value verified, including on segmented files.
 
 ## Checking a cartridge
 
@@ -110,7 +110,7 @@ The restore checks tape identity, generation, path and selection type against th
 
 Mount LTFS externally. Choose a separate disk for the `index_volume` destination. TapeCraft cannot identify tape mounts. `filesystem_catalog` describes a folder snapshot and `filesystem_copy` checks bytes returned by the filesystem, possibly from cache.
 
-For `inspect_ltfs_index`, supply an absolute `index_file` path to a regular UTF-8 LTFS XML file using version 2.5.0. Labels are limited to 1 MiB and indexes to 64 MiB. `ltfs_label_xml` describes one label. `ltfs_index_xml` describes a Full Index including the root or reports changed entries from an Incremental Index. A tree-only export may show a limited preview with a warning. A single XML document cannot establish partition coherence, validate the entire history or verify payloads.
+For `inspect_ltfs_index`, supply an absolute `index_file` path to a regular UTF-8 LTFS XML file. Labels and Full Indexes accept XML 2.2.0 through 2.5.0. Incremental Indexes require 2.5.0. Labels are limited to 1 MiB and indexes to 64 MiB. `ltfs_label_xml` describes one label. `ltfs_index_xml` describes a Full Index including the root or reports changed entries from an Incremental Index. A tree-only export may show a limited preview with a warning. A single XML document cannot establish partition coherence, validate the entire history or verify payloads.
 
 ## Diagnosing a controller
 

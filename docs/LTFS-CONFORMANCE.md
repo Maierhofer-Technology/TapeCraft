@@ -1,36 +1,37 @@
 # LTFS conformance and test plan
 
-**Baseline [TapeCraft 0.1.3](https://github.com/Maierhofer-Technology/TapeCraft/releases/tag/v0.1.3).** This is a coverage ledger for [#16]. Full compatibility is unproven. The release handles one producer-specific initial generation. Its direct reader reconstructs canonical bytes and expects the TapeCraft archive tree. The standalone XML preview reports selected metadata only. Neither operation checks general LTFS conformance. The [release handoff](../memory/sessions/0005-catalog-references.md) separates earlier lab work from release evidence. The 0.1.3 tag is a historical reference. The maintainer removed the backward compatibility requirement. No version-specific compatibility branches are planned.
+**Baseline [TapeCraft 0.1.3](https://github.com/Maierhofer-Technology/TapeCraft/releases/tag/v0.1.3).** This is a coverage ledger for [#16]. Full compatibility is unproven. The release handles one producer-specific initial generation. Its direct reader reconstructs canonical bytes and expects the TapeCraft archive tree. The standalone XML preview reports selected metadata only. Neither operation checks general LTFS conformance. The [release handoff](../memory/sessions/0005-catalog-references.md) separates earlier lab work from release evidence. The 0.1.3 tag is a historical reference. The maintainer removed the backward compatibility requirement. No private TapeCraft release exceptions are planned. Published LTFS XML editions are handled by format rules.
 
 ## Current scope · 0.1.4 workspace
 
 - **Offline volume commands.** Desktop, CLI and MCP share `create_ltfs`, `browse_ltfs`, `restore_ltfs`, `restore_spanned_ltfs`, `plan_ltfs` and `apply_ltfs`. They work on ordinary files in a directory containing two SIMH streams, `index.tap` and `data.tap`. The [reader](../crates/tapecraft-image/src/history.rs) checks labels, locations, generations and referenced records. The [writer](../crates/tapecraft-image/src/update.rs) adds payload on the data partition (DP) and closes both sides with Full Indexes in a new directory. A reviewed update leaves the original pair intact. An incomplete tail can expose an earlier confirmed generation for inspection and restore. Ordinary updates require a consistent pair. An explicit recovery plan can copy two confirmed prefixes to a new directory without changing the generation. No physical append or automatic repair is included.
+- **External interchange.** The [open LTFS file backend](LTFS-REFERENCE.md) reads and writes real records in a disposable directory. Tests alternate writers and remount using new processes, compare independent paths and file digests, exercise interrupted incremental updates and demonstrate the XML version boundary. See 2.2.virtual. The three Lab rows remain open.
 - **Evidence boundaries.** The [handwritten sample](../crates/tapecraft-image/tests/foreign.rs) has its own record framing, VOL1 and XML. It exercises a different creator, partition letters k and m, two reverse-ordered extents, a short final record and leading, interior and trailing holes. The byte comparison is independent of the TapeCraft writer. All fixtures are synthetic. Interchange with another implementation on real media remains unverified.
-- **Metadata library.** The [XML codec](../crates/tapecraft-ltfs/src/standard.rs) targets 2.5.0 only. P for XML writing includes serialization of supplied structures, such as a sparse file, link, policy or delta. The application creates ordinary files and directories and writes Full checkpoints. History tests cover skipped generation numbers and two deltas with a rename, deletion, partial metadata and shared extents. Pattern matching uses bounded Unicode grapheme comparisons. Case folding is limited to the Unicode 9 tables of the current dependency. All new payload goes to DP as permitted by §9.2.18. Other XML versions remain outside this build.
-- **Optional features.** [Segment checks](../crates/tapecraft-ltfs/src/standard/annex.rs) precede [verified assembly](../crates/tapecraft-image/src/spanned.rs). Permission syntax can be audited without granting access rights. Links remain metadata. The [image reader](../crates/tapecraft-image/src/lib.rs) checks the syntax of five hash types and verifies payloads against stored SHA-256 when present. Only SHA-256 has end-to-end evidence here. [Annex C projections](../crates/tapecraft-image/src/attributes.rs) are read-only JSON values for the selected checkpoint. There is no mounted virtual-attribute interface.
+- **Metadata library.** The [XML codec](../crates/tapecraft-ltfs/src/standard.rs) supports selected structures in XML 2.2.0, 2.3.0, 2.4.0 and 2.5.0. The optional deprecated 2.3 percentencoded element is unsupported. New offline volumes default to 2.4.0. Only 2.5.0 permits Incremental Indexes. P for XML writing includes serialization of supplied structures, such as a sparse file, link, policy or delta. The application creates ordinary files and directories and writes Full checkpoints. History tests cover skipped generation numbers and two deltas with a rename, deletion, partial metadata and shared extents. Pattern matching uses bounded Unicode grapheme comparisons. Case folding is limited to the Unicode 9 tables of the current dependency. All new payload goes to DP as permitted by §9.2.18. Other XML versions remain outside this build.
+- **Optional features.** [Segment checks](../crates/tapecraft-ltfs/src/standard/annex.rs) precede [verified assembly](../crates/tapecraft-image/src/spanned.rs). Permission metadata is audited and retained across changes without granting access rights. Segment editing remains test-only. Links remain metadata. The [image reader](../crates/tapecraft-image/src/lib.rs) compares all five Annex F.3 checksum types when present. New files carry SHA-256. [Annex C projections](../crates/tapecraft-image/src/attributes.rs) are read-only JSON values for the selected checkpoint. There is no mounted virtual-attribute interface. Write coverage for C.3 and C.4 projections means that creating or updating a pair refreshes the projected fields. C.5 uses [supplied measurements](../crates/tapecraft-ltfs/src/health.rs) and retains unknown states.
 - **Schema observations.** Local `xmllint --nonet` checks against the published Annex A, B.1 and B.2 schemas passed for two labels, three Full examples and a basic Incremental example. One counterexample with a nonempty incremental xattr value fails the B.2 content model. See [the source record](SOURCES.md). This is separate from tests against the Rust codec.
-- **Cartridge memory.** [Coherency checks](../crates/tapecraft-ltfs/src/coherency.rs) use supplied byte vectors and observations. Write-side P here covers encoding a value or rejecting an unsafe proposal. These checks do not authorize a device operation or demonstrate VCR behavior, flush ordering or MAM updates on a drive. S in the Mac rows refers only to the initial-format transport. Direct tape operations retain the narrow producer-specific profile described above.
+- **Cartridge memory.** [Coherency checks](../crates/tapecraft-ltfs/src/coherency.rs) use supplied byte vectors and observations. Write-side P here covers encoding a value or rejecting an unsafe proposal. This includes [host fields and pool mirrors](../crates/tapecraft-ltfs/src/coherency/host.rs) and [validation of post-flush observations](../crates/tapecraft-ltfs/src/coherency/refresh.rs). These checks do not authorize a device operation or demonstrate VCR behavior, flush ordering or MAM updates on a drive. S in the Mac rows refers only to the initial-format transport. Direct tape operations retain the narrow producer-specific profile described above.
 
 ## Edition and interpretation
 
-On 2026-12-31 the [SNIA standards register](https://www.snia.org/tech_activities/standards/curr_standards/ltfs) listed [LTFS Format Specification 2.5.1][spec] and [ISO/IEC 20919:2021](https://www.iso.org/standard/80598.html). No separate erratum was found on the public listing or in a search of SNIA publications. The revision history on pp. 7–9 includes clarifications. Recheck both before changing the target. The format and both XML version fields here are **2.5.0** (§§2.1, 8.1.2 and 9.2.3). The product version is independent. The §2.1 comparison table appears to mix major and minor variables in its second condition. Keep a same-major regression case and seek clarification before widening compatibility.
+On 2026-12-31 the [SNIA standards register](https://www.snia.org/tech_activities/standards/curr_standards/ltfs) listed [LTFS Format Specification 2.5.1][spec] and [ISO/IEC 20919:2021](https://www.iso.org/standard/80598.html). No separate erratum was found on the public listing or in a search of SNIA publications. The revision history on pp. 7–9 includes clarifications. Recheck both before changing the target. For this edition the format and both XML version fields are **2.5.0** (§§2.1, 8.1.2 and 9.2.3). The product version is independent. The §2.1 comparison table appears to mix major and minor variables in its second condition. Keep a same-major regression case and seek clarification before widening compatibility.
 
 Use the [source policy](SOURCES.md) and [physical trial rules](RECOVERY.md). §3 points to dependencies including XML, Unicode and tape standards. §4 defines terms used below. In particular IP means index partition, DP means data partition, and a block address counts file marks. Consistency requires more than two readable labels. A current index must be Full and the last IP index must refer to the final DP Full Index on a complete pair. An interrupted writer may leave recoverable changes without meeting those conditions.
 
 ## How to read and update this ledger
 
-- A key combines a clause with a stable fixture name. Read and write describe **target behavior**. The two example columns define a positive case and a counterexample to exercise, including valid inputs that the current subset refuses. They are test plans unless linked evidence covers them. Use the key for fixture IDs. A linked test may cover only one part of a row.
+- A key combines a clause with a stable fixture name. Read and write describe **target behavior**. The two example columns define a positive case and a counterexample to exercise, including valid inputs that the current subset refuses. They are test plans unless linked evidence covers them. Use the key for fixture IDs. A linked test may cover only one part of a row. A P/P entry does not imply a complete clause, certification or a user-facing editor for every structure.
 - **Rule** uses M for mandatory, C for mandatory when its preconditions apply, O for optional with binding representation rules if used, R for recommendations, I for illustrations and guidance, and T for a TapeCraft acceptance test. Where directions differ, the two behavior columns take precedence. An optional feature can still be a milestone goal.
 - **R/W** records current read and write coverage separately. P means a limited implementation with a linked synthetic test. S means source inspection only. G means evidence or implementation is missing, U means an unverified external trial, and a dash means no operation in that direction. There is no implicit pass for a planned case. Evidence names point to the inventory below. A dash in Evidence means no result.
-- **OS** gives the test target. All means device-free macOS, Windows and Linux. Mac means the macOS transport. Lab means physical qualification on each intended OS with results separated by platform. An OS target does not certify a run. Native Windows and Linux tape support remains open in [#10].
+- **OS** gives the test target. All means device-free macOS, Windows and Linux. Mac means the macOS transport. Linux denotes the independent Linux file backend with TapeCraft on Linux or macOS. Lab means physical qualification on each intended OS with results separated by platform. An OS target does not certify a run. Native Windows and Linux tape support remains open in [#10].
 - Keep issue links, named tests and the independent clause inventory in [the checker](../scripts/check-conformance.py) in sync. Run `python3 scripts/check-conformance.py` and `cargo test --locked --workspace` separately. The checker verifies structure and evidence references. A test name alone cannot establish compliance.
 
 ## [Version policy and layout](https://www.snia.org/sites/default/files/technical-work/ltfs/release/SNIA-LTFS-Format-2-5-1-Standard.pdf#page=17)
 
 | Key | Rule | Read target | Write target | Positive fixture | Counterexample | OS | R/W | Evidence | Issue |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2.1.version | M | Parse numeric major, minor and revision, including historical 1.0 | Emit 2.5.0 for both XML roots | 2.10.0 after 2.9.9 | Compare as strings | All | G/P | [producer] [xml-label] | [#17] |
-| 2.2.compat | R | Exercise all earlier published pairs and compatible newer minor revisions | Target the published structures | Older label, newer supported index | Reject solely for creator difference | All | G/P | [pair] [independent] | [#17] |
+| 2.1.version | M | Parse numeric major, minor and revision, including historical 1.0 | Use the chosen supported edition for both initial XML roots | 2.10.0 after 2.9.9 | Compare as strings | All | P/P | [producer] [xml-label] [xml-versions] | [#17] |
+| 2.2.compat | R | Exercise all earlier published pairs and compatible newer minor revisions | Target the published structures | Older label, newer supported index | Reject solely for creator difference | All | P/P | [pair] [independent] [xml-versions] [xml-editions] | [#17] |
 | 2.2.consistent | M | Establish both ends and final cross-reference (§4.1.4) | Hand off a consistent volume | Two complete tails and matching pointer | Newer orphan DP tail | All | P/P | [stream] [damage] [weeks] [interrupt] | [#13] |
 | 5.pair | M | Identify exactly one IP and one DP, same UUID | Assign distinct logical roles | Two related labels | Duplicated IP role | All | P/P | [pair] [alter] [xml-label] [independent] | [#17] |
 | 5.1.mapping | M | Resolve letters from labels at observed partitions (§4.1.22) | Bind each label to actual context | IP z in physical 1 | Assume IP is always 0 | All | P/P | [order] [independent] | [#17] |
@@ -39,7 +40,7 @@ Use the [source policy](SOURCES.md) and [physical trial rules](RECOVERY.md). §3
 | 5.2.2.data | M | Check record lengths per data extent | Allow a short record only at its end | Full block and 7-byte tail | Short middle block | All | P/P | [records] [independent] [ranges] | [#17] |
 | 5.2.3.index | M | Find at least one aligned XML record between marks | Start at byte zero, shorten only final record | Two-record Full | Leading padding byte | All | P/P | [large] [damage] [mismatch] | [#17] |
 | 5.3.tail | M | Classify arbitrary interleaving and require a final index for completeness | Close even an empty partition | Label then consecutive marks | Tail ends in payload | All | P/P | [pair] [interrupt] | [#13] |
-| 5.3.mixed | M | Recognize IP payloads and intervening indexes on either side | Preserve existing data through layout changes | Small IP file between Full indexes | Drop file during IP refresh | All | P/G | [independent] [replay] | [#17] |
+| 5.3.mixed | M | Recognize IP payloads and intervening indexes on either side | Preserve existing data through layout changes | Small IP file between Full indexes | Drop file during IP refresh | All | P/P | [independent] [replay] [mixed] | [#17] |
 | 5.4.chain | M | Walk the final chain within object and memory budgets | Link each generation to its history | Three weekly Full snapshots | Loop or missing predecessor | All | P/P | [weeks] [guards] [mismatch] | [#13] |
 | 5.4.1.number | M | Start at 1, allow jumps, reject decreases within a partition | Advance on change and finish with maximal Full | 1 then 4 then 9 | 4 then 3 | All | P/P | [pair] [weeks] [replay] | [#13] |
 | 5.4.1.equal | M | Compare equal generations except access times and self/back pointers | Reuse a number only for equivalent state | Alternate location, same tree | Same number with changed file | All | P/P | [order] [mismatch] | [#13] |
@@ -59,19 +60,19 @@ Use the [source policy](SOURCES.md) and [physical trial rules](RECOVERY.md). §3
 | 6.1.legacy | C | Derive cumulative offsets for 1.0 | Retain original list order on a 1.0 update | Two implicit ranges | Swap legacy records | All | G/G | - | [#17] |
 | 6.2.1.full | I | Read full boundary blocks | Generate whole-block extent | Exactly two blocks | Consume following record | All | P/P | [order] | [#17] |
 | 6.2.2.short | I | Read an exact partial tail | Emit final short block unpadded | Block plus one byte | Insert last-block padding | All | P/P | [records] [independent] [weeks] | [#17] |
-| 6.2.3.middle | I | Slice first and last records | Encode both partial boundaries | Five bytes across adjacent blocks | Expose unrelated prefix | All | P/G | [independent] [ranges] | [#17] |
+| 6.2.3.middle | I | Slice first and last records | Encode both partial boundaries | Five bytes across adjacent blocks | Expose unrelated prefix | All | P/P | [independent] [ranges] [slices] | [#17] |
 | 6.3.1.simple | I | Rebuild one file from distinct extents | Separate noncontiguous regions | Two ranges on different blocks | Omit second extent | All | P/P | [independent] [xml-full] | [#17] |
-| 6.3.2.blocks | I | Resolve shared blocks independently | Pack disjoint byte ranges | Two files in one block | Leak neighboring bytes | All | P/G | [moves] | [#17] |
+| 6.3.2.blocks | I | Resolve shared blocks independently | Pack disjoint byte ranges | Two files in one block | Leak neighboring bytes | All | P/P | [moves] [slices] | [#17] |
 | 6.3.3.holes | M | Supply zeros for gaps, including files without extents | Represent holes without phantom records | Leading and trailing holes | Truncate at final extent | All | P/P | [independent] [xml-full] | [#17] |
-| 6.3.4.shared | I | Allow physical reuse within or across files | Keep referenced bytes live | Two owners of identical range | Overwrite a shared record | All | P/G | [moves] | [#14] |
+| 6.3.4.shared | I | Allow physical reuse within or across files | Keep referenced bytes live | Two owners of identical range | Overwrite a shared record | All | P/P | [moves] [slices] | [#14] |
 | 7.1.boolean | M | Accept true, false and numeric equivalents | Use canonical boolean spelling | 1 and 0 | yes or uppercase TRUE | All | P/P | [xml-label] [xml-delta] [order] | [#17] |
 | 7.2.creator | M | Allow different producers with product, platform and binary | Identify actual writer in at most 1024 code points | Independent producer | 1025 code points | All | P/P | [producer] [independent] | [#17] |
 | 7.3.value | C | Decode text or RFC 4648 base64 ignoring XML whitespace | Use text where possible, binary otherwise | Wrapped binary and empty text | Malformed padding | All | P/P | [xml-full] [base64] [delta-values] | [#17] |
 | 7.4.name | M | Handle case-preserving NFC names and keys up to 255 code points | Encode as UTF-8, report platform restrictions separately | 255 multibyte characters | 256 code points | All | P/P | [xml-full] [limits] [xml-bad-delta] | [#17] |
-| 7.4.escape | M | When flagged, decode triplets once, accepting lowercase hex | Encode slash, colon and literal percent with flag enabled | Colon, slash and percent round trip | Malformed triplet or traversal on extraction | All | P/P | [xml-full] [xml-delta] [xml-bad-delta] | [#17] |
+| 7.4.escape | M | When flagged, decode triplets once, accepting lowercase hex | Encode slash, colon and literal percent with flag enabled | Colon, slash and percent round trip | Malformed triplet or traversal on extraction | All | P/P | [xml-full] [xml-delta] [xml-bad-delta] [xml-controls] | [#17] |
 | 7.4.literal | M | Preserve literal percent without a true flag | Avoid unnecessary flag on plain names | Literal %21 | Unconditional unescape | All | P/P | [order] [xml-full] | [#17] |
 | 7.4.host | R | Distinguish valid metadata from local path hazards | Avoid Table 13 portability hazards | Inspect unusual character safely | Silent collision on local filesystem | All | P/P | [unsafe] [names] [history] | [#17] |
-| 7.5.pattern | C | Match caseless canonical patterns on grapheme clusters | Apply star to zero or more, question mark to one | One combining cluster | Match one UTF-8 byte instead | All | P/G | [patterns] [selection] | [#17] |
+| 7.5.pattern | C | Match caseless canonical patterns on grapheme clusters | Apply star to zero or more, question mark to one | One combining cluster | Match one UTF-8 byte instead | All | P/P | [patterns] [selection] [mutable] | [#17] |
 | 7.6.string | M | Validate NFC UTF-8 and XML characters | Escape XML text | Ampersand and accented name | NUL or invalid UTF-8 | All | P/P | [identity] [xml-label] [xml-bad-delta] | [#17] |
 | 7.7.time | M | Check real UTC dates and nine fractional digits | Use fixed-width fields and Z | Leap day in 2024 | Leap day in 2023 | All | P/P | [identity] [xml-label] | [#17] |
 | 7.8.uuid | M | Compare 8-4-4-4-12 hex groups case-insensitively | Generate a unique volume identity | Mixed-case UUID pair | Missing group | All | P/P | [identity] [xml-label] [mismatch] | [#17] |
@@ -94,8 +95,8 @@ Use the [source policy](SOURCES.md) and [physical trial rules](RECOVERY.md). §3
 | 9.2.1.full | I | Read Full preface example structure | Generate independent fixture with policy | Policy present | Missing root | All | P/P | [xml-full] [xml-bad-full] | [#17] |
 | 9.2.2.incremental | I | Read incremental preface | Construct delta with both locators when required | Second delta | Policy in delta | All | P/P | [xml-delta] [xml-bad-delta] | [#13] |
 | 9.2.3.header | M | Check version, creator, matching UUID, generation, update time and location | Populate every header field | Valid generation one | Foreign UUID or wrong position | All | P/P | [identity] [mismatch] [replay] | [#13] |
-| 9.2.3.version | M | Interpret label as index version floor | Allow published upgrades without downgrade | Earlier label and later index | Index below label or prior index version | All | G/G | - | [#17] |
-| 9.2.3.uid | M | Check maximum assigned UID and special exhaustion sentinel 0 | Allocate unique IDs, search for free values on exhaustion | Root 1, high-water 7 | Reused ID or wrap to zero | All | P/P | [weeks] [xml-bad-delta] | [#17] |
+| 9.2.3.version | M | Interpret label as index version floor | Allow published upgrades without downgrade | Earlier label and later index | Index below label or prior major version | All | P/P | [floor] [xml-versions] [xml-editions] [floor-history] | [#17] |
+| 9.2.3.uid | M | Check maximum assigned UID and special exhaustion sentinel 0 | Allocate unique IDs, search for free values on exhaustion | Root 1, high-water 7 | Reused ID or wrap to zero | All | P/P | [weeks] [xml-bad-delta] [ids] | [#17] |
 | 9.2.3.policy | M | Require allowpolicyupdate only on Full | Emit boolean on every Full | Full with no placement policy | Absent flag or flag on delta | All | P/P | [xml-full] [xml-bad-delta] | [#17] |
 | 9.2.4.comment | O | Read at most one comment up to 64 KiB | Allow replacement or removal per generation | 65536 UTF-8 bytes | Extra byte or duplicate field | All | P/P | [xml-full] [limits] | [#17] |
 | 9.2.4.full | C | Require previousgenerationlocation when a Full predecessor exists and on deltas | Omit for absent predecessor | DP Full before delta | Pointer to wrong partition | All | P/P | [weeks] [guards] [replay] | [#13] |
@@ -104,14 +105,14 @@ Use the [source policy](SOURCES.md) and [physical trial rules](RECOVERY.md). §3
 | 9.2.5.tree | I | Read Full example body | Generate nested tree in canonical subset | Directory with child | No contents container | All | P/P | [order] [invalid] [nesting] | [#17] |
 | 9.2.6.root | M | Root UID 1 and root name as volume name | Separate human name from serial | Different name and serial | Second root or wrong UID | All | P/P | [identity] [independent] | [#17] |
 | 9.2.6.folder | M | Check unique UID, name, contents and child types | Include empty directories and all five timestamps | Empty nested folder | Missing contents | All | P/P | [weeks] [nesting] [replace-delta] | [#17] |
-| 9.2.6.times | M | Distinguish creation, metadata, children, access and backup times | Default never-backed-up time to creation | Child change without access update | Use change time for every field | All | P/P | [order] [xml-full] [weeks] | [#17] |
-| 9.2.6.readonly | M | Interpret readonly as a directory modification constraint | Guard add, remove and xattr change | Read child under readonly parent | Insert into readonly directory | All | P/G | [xml-delta] [xml-full] | [#17] |
-| 9.2.7.dirattrs | O | Allow one extendedattributes container per directory | Retain nested attributes on update | Empty container | Two containers | All | G/G | - | [#17] |
+| 9.2.6.times | M | Distinguish creation, metadata, children, access and backup times | Default never-backed-up time to creation | Child change without access update | Use change time for every field | All | P/P | [order] [xml-full] [weeks] [xml-backup] | [#17] |
+| 9.2.6.readonly | M | Interpret readonly as a directory modification constraint | Guard add, remove and xattr change | Read child under readonly parent | Insert into readonly directory | All | P/P | [xml-delta] [xml-full] [directory-guard] | [#17] |
+| 9.2.7.dirattrs | O | Allow one extendedattributes container per directory | Retain nested attributes on update | Empty container | Two containers | All | P/P | [xml-dirattrs] [dirattrs] | [#17] |
 | 9.2.8.file | M | Require unique UID ≥2, name, byte length, five times and readonly | Use 64-bit IDs, no object may share root ID | Zero-byte ordinary file | Duplicate file UID | All | P/P | [order] [weeks] [xml-bad-full] | [#17] |
-| 9.2.8.times | M | Distinguish file content and status times | Carry source metadata, use creation time for absent backup | Distinct access and modification times | Erase unchanged time during append | All | P/P | [xml-full] [weeks] | [#17] |
-| 9.2.8.readonly | M | Respect file protection, ignoring it for symlinks | Deny prohibited modification | Read protected file | Overwrite protected file | All | P/G | [replay] [independent] [projections] | [#17] |
+| 9.2.8.times | M | Distinguish file content and status times | Carry source metadata, use creation time for absent backup | Distinct access and modification times | Erase unchanged time during append | All | P/P | [xml-full] [weeks] [xml-backup] | [#17] |
+| 9.2.8.readonly | M | Respect file protection, ignoring it for symlinks | Deny prohibited modification | Read protected file | Overwrite protected file | All | P/P | [replay] [independent] [projections] [directory-guard] [link-guard] | [#17] |
 | 9.2.9.extent | C | Distinguish absent list, explicit list and symlink | Use one extentinfo at most | File with a short last record | Both extentinfo and symlink | All | P/P | [independent] [xml-bad-full] | [#17] |
-| 9.2.9.open | C | Warn about incomplete open files, absence gives no assurance | For 2.4+ mark every file open at index time | Marked checkpoint | Omitted true flag for open file | All | P/P | [xml-full] [xml-delta] [replace-delta] | [#17] |
+| 9.2.9.open | C | Warn about incomplete open files, absence gives no assurance | For 2.4+ mark every file open at index time | Marked checkpoint | Omitted true flag for open file | All | P/P | [xml-full] [xml-delta] [replace-delta] [xml-editions] | [#17] |
 | 9.2.9.link | O | Represent absolute or relative slash paths as data, never auto-follow | Emit target length and no extents | Contained relative link | External target executed or malformed length | All | P/P | [xml-full] [xml-bad-full] | [#17] |
 | 9.2.9.fileattrs | O | Allow one attribute container for a file | Preserve attributes across replacement decisions | Two distinct keys | Repeated container | All | P/P | [xml-full] [xml-bad-full] [delta-values] | [#17] |
 | 9.2.10.attrs | C | Require unique keys and one value per key, text default | Encode typed pairs using §7.3 | Empty value, omitted type | Duplicate key after decoding | All | P/P | [xml-full] [xml-bad-full] [delta-values] | [#17] |
@@ -125,17 +126,17 @@ Use the [source policy](SOURCES.md) and [physical trial rules](RECOVERY.md). §3
 | 9.2.11.modify | C | Merge by name and UID, retaining omitted unchanged values | Include both identifiers and all changes | Single changed timestamp | Omit UID or applied change | All | P/P | [replay] [xml-delta] [xml-bad-delta] | [#13] |
 | 9.2.11.lists | C | Replace complete changed extent and attribute lists | Serialize whole replacement lists | Replace two attributes with one | Merge removed keys back in | All | P/P | [replace-delta] [xml-delta] [delta-values] | [#13] |
 | 9.2.11.delete | C | Process name plus deleted only, including implicit descendant removal | Record each deletion unless ancestor removed | Delete subtree | Tombstone with UID or in a Full | All | P/P | [replay] [xml-bad-delta] | [#13] |
-| 9.2.11.move | C | Apply old-name removal and insertion preserving object identity | Include entire moved subtree | Rename parent with grandchild | Drop a descendant | All | P/G | [moves] | [#14] |
+| 9.2.11.move | C | Apply old-name removal and insertion preserving object identity | Include entire moved subtree | Rename parent with grandchild | Drop a descendant | All | P/P | [moves] [nested-moves] | [#14] |
 | 9.2.12.example | I | Replay a synthetic delta body | Build independent changed directory fixture | Add and remove siblings | Unresolved parent | All | P/P | [replay] [xml-delta] | [#13] |
 | 9.2.13.process | M | For 2.5+ recognize and process deltas even with Full-only writer | Delta production optional, always end cleanly with Full | Rebuild state at intermediate delta | Use delta alone as complete tree | All | P/P | [replay] [weeks] | [#13] |
-| 9.2.13.interval | R | Bound replay effort | Offer configurable number of deltas between Full checkpoints | Interval 0 and 5 | Unbounded replay | All | G/G | - | [#14] |
+| 9.2.13.interval | R | Bound replay effort | Offer configurable number of deltas between Full checkpoints | Interval 0 and 5 | Unbounded replay | All | P/G | [interval] | [#14] |
 | 9.2.13.future | C | Handle unknown index, directory and file children safely | Preserve existing unknown children across generations, invent none | Opaque benign nested extension | Drop it or execute content | All | P/P | [xml-delta] | [#17] |
 | 9.2.14.criteria | O | Parse one policy with one criteria set, one nonnegative size and optional patterns | Serialize only in Full | Multiple names | Empty policy or repeated size | All | P/P | [xml-full] [xml-bad-full] | [#17] |
-| 9.2.15.active | C | Identify effective flag and policy from latest Full | Consult prior value before any change | Delta after frozen policy | Read an obsolete flag | All | P/G | [guards] [replay] | [#14] |
-| 9.2.16.mutable | C | Recognize unlocked policy | Retain, replace, remove or freeze in next Full | Set then unset permission | Alter via incremental metadata | All | P/G | [xml-full] [guards] | [#14] |
-| 9.2.17.fixed | C | Respect unset permission even with absent policy | Keep flag unset and preserve exact criteria or absence | Repeat frozen policy | Enable changes or add policy | All | P/G | [guards] | [#14] |
-| 9.2.18.placement | C | Do not invalidate older placements using current rules | DP always available, absent policy permits IP too | Existing IP file exceeds new limit | Retroactive rejection | All | P/P | [independent] [weeks] | [#17] |
-| 9.2.18.match | C | Evaluate strictly smaller size and any matching pattern for new IP placement | Honor frozen policy or leave volume unchanged, mutable policy permits override | Matching size limit minus one | Equal size, zero limit or no matching pattern under freeze | All | P/G | [patterns] [selection] | [#14] |
+| 9.2.15.active | C | Identify effective flag and policy from latest Full | Consult prior value before any change | Delta after frozen policy | Read an obsolete flag | All | P/P | [guards] [replay] [frozen] | [#14] |
+| 9.2.16.mutable | C | Recognize unlocked policy | Retain, replace, remove or freeze in next Full | Set then unset permission | Alter via incremental metadata | All | P/P | [xml-full] [guards] [mutable] | [#14] |
+| 9.2.17.fixed | C | Respect unset permission even with absent policy | Keep flag unset and preserve exact criteria or absence | Repeat frozen policy | Enable changes or add policy | All | P/P | [guards] [frozen] | [#14] |
+| 9.2.18.placement | C | Do not invalidate older placements using current rules | DP always available, absent policy permits IP too | Existing IP file exceeds new limit | Retroactive rejection | All | P/P | [independent] [weeks] [mixed] | [#17] |
+| 9.2.18.match | C | Evaluate strictly smaller size and any matching pattern for new IP placement | Honor frozen policy or leave volume unchanged, mutable policy permits override | Matching size limit minus one | Equal size, zero limit or no matching pattern under freeze | All | P/G | [patterns] [selection] [mutable] | [#14] |
 | 9.2.19.lock | M | From 2.3 honor advisory protection, recommend read-only mount | Locked permits lock changes only, permanent denies ordinary updates | Lock, unlock and permanent transitions | Clear permanent by ordinary edit | All | P/P | [guards] [authority] | [#18] |
 
 ## [Auxiliary memory and protection](https://www.snia.org/sites/default/files/technical-work/ltfs/release/SNIA-LTFS-Format-2-5-1-Standard.pdf#page=57)
@@ -143,24 +144,24 @@ Use the [source policy](SOURCES.md) and [physical trial rules](RECOVERY.md). §3
 | Key | Rule | Read target | Write target | Positive fixture | Counterexample | OS | R/W | Evidence | Issue |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 10.scope | C | Allow inspection without relying on auxiliary memory | Populate mandatory fields where supported, prioritize them over optional data | Unreadable memory, intact indexes | Declare tape empty from missing MAM | All | P/S | [independent] [freshness] [formatter] [transport] | [#18] |
-| 10.1.change | C | Track single medium-wide VCR including mount, format, overwrite and post-query changes | Use device value after actual data flush | VCR advances on first write following VCR read | Mix values from separate loads | All | P/G | [same-load] | [#18] |
+| 10.1.change | C | Track single medium-wide VCR including mount, format, overwrite and post-query changes | Use device value after actual data flush | VCR advances on first write following VCR read | Mix values from separate loads | All | P/P | [same-load] [vcr-change] | [#18] |
 | 10.1.sentinel | C | Treat all-zero as unknown or unused and all-ones as overflow | Skip shortcut when value invalid | Valid non-repeating VCR | Authorize formatting from zero | All | P/P | [vci] [freshness] [protection] | [#18] |
 | 10.2.record | O | Check VCR length and bytes, 8-byte generation and nonzero block, 2-byte client length | One VCI per participating partition, big-endian fields | Two unequal locations | Zero block, overflow or truncated client | All | P/P | [vci] [freshness] | [#18] |
 | 10.3.client | C | Check 43-byte ACSI prefix and UUID in context | Write LTFS plus NUL, UUID plus NUL, version byte 1 | Current header with matched identity | Legacy, mismatched or truncated prefix trusted | All | P/P | [vci] [freshness] | [#18] |
-| 10.3.refresh | R | Compare each cached generation and address with the relevant index | Flush index, sample VCR before more writes, refresh all complete sides | IP complete, DP still open | Advertise unfinished DP as complete | All | P/G | [same-load] | [#18] |
+| 10.3.refresh | R | Compare each cached generation and address with the relevant index | Flush index, sample VCR before more writes, refresh all complete sides | IP complete, DP still open | Advertise unfinished DP as complete | All | P/P | [same-load] [vci-refresh] | [#18] |
 | 10.3.select | C | Use latest generation shortcut only with all VCRs fresh, otherwise examine both ends | Invalidate stale observations after any change | Both current with different generations | Only one current or swapped cartridge | All | P/P | [freshness] [same-load] | [#18] |
-| 10.4.host | C | Use physical partition 0 regardless of IP role, tolerate absent fields | At format set mandatory Table 19 entries before optional ones | IP on physical 1, host fields on 0 | Route host fields to physical 1 | Mac | P/S | [formatter] [transport] | [#18] |
-| 10.4.1.vendor | C | Check 0800h as 8 ASCII bytes | Use creator vendor, leftmost eight or space pad | Long vendor truncated | Wrong length | Mac | P/S | [formatter] [transport] | [#18] |
-| 10.4.2.application | C | Treat 0801h only as identification hint | 32 ASCII bytes, LTFS followed by space, optional product, pad | Identifiable prefix | Mount from prefix alone | Mac | P/S | [formatter] [transport] | [#18] |
-| 10.4.3.release | C | Check 0802h against formatter version | 8 ASCII bytes, left align and space pad | Short release string | Confuse product and schema | Mac | P/S | [formatter] [transport] | [#18] |
-| 10.4.4.charset | O | Read 0805h byte, absent means ASCII | Prefer 81h for UTF-8 | Declared UTF-8 name | Assume UTF-8 with no marker | All | G/G | - | [#18] |
-| 10.4.5.text | O | Compare 0803h with root name allowing character-safe truncation | Left align in 160 bytes, NUL terminate, sync when name VEA changes | Name near multibyte boundary | Split character or stale rename | All | G/G | - | [#18] |
-| 10.4.6.barcode | O | Keep 0806h distinct from VOLSER | Match physical barcode if present in 32 padded ASCII bytes | Eight-character sticker | Overwrite VOL1 during edit | All | G/G | - | [#18] |
-| 10.4.7.pool | O | Interpret 0808h with F.4 | Use 160-byte text representation | Pool name and extra info | Drop existing suffix | All | G/G | - | [#18] |
-| 10.4.8.format | C | Distinguish 080Bh and migration history from product version | 16 padded ASCII bytes matching label at format, track migration | 2.5.0 plus spaces | Write specification revision as XML version | Mac | P/S | [formatter] [transport] | [#18] |
-| 10.4.9.medium | O | Compare 0820h with label and index volume UUID | 36 UUID bytes without terminator | Matching UUID | Trailing NUL or unrelated UUID | All | G/G | - | [#18] |
-| 10.4.10.poolid | O | Compare 0821h with pool UUID when present | Write 36 UUID bytes per F.4 | Pool and volume have different identities | Substitute medium identifier | All | G/G | - | [#18] |
-| 10.4.11.example | I | Read synthetic mixture of optional and mandatory entries | Verify lengths, padding and omissions | Mandatory entries alone | Silently shift fields after short text | All | P/G | [formatter] | [#18] |
+| 10.4.host | C | Use physical partition 0 regardless of IP role, tolerate absent fields | At format set mandatory Table 19 entries before optional ones | IP on physical 1, host fields on 0 | Route host fields to physical 1 | All | P/P | [formatter] [transport] [host-table] | [#18] |
+| 10.4.1.vendor | C | Check 0800h as 8 ASCII bytes | Use creator vendor, leftmost eight or space pad | Long vendor truncated | Wrong length | All | P/P | [formatter] [transport] [host-table] | [#18] |
+| 10.4.2.application | C | Treat 0801h only as identification hint | 32 ASCII bytes, LTFS followed by space, optional product, pad | Identifiable prefix | Mount from prefix alone | All | P/P | [formatter] [transport] [host-table] | [#18] |
+| 10.4.3.release | C | Check 0802h against formatter version | 8 ASCII bytes, left align and space pad | Short release string | Confuse product and schema | All | P/P | [formatter] [transport] [host-table] | [#18] |
+| 10.4.4.charset | O | Read 0805h byte, absent means ASCII | Prefer 81h for UTF-8 | Declared UTF-8 name | Assume UTF-8 with no marker | All | P/P | [host-text] | [#18] |
+| 10.4.5.text | O | Compare 0803h with root name allowing character-safe truncation | Left align in 160 bytes, NUL terminate, sync when name VEA changes | Name near multibyte boundary | Split character or stale rename | All | P/P | [host-text] | [#18] |
+| 10.4.6.barcode | O | Keep 0806h distinct from VOLSER | Match physical barcode if present in 32 padded ASCII bytes | Eight-character sticker | Overwrite VOL1 during edit | All | P/P | [barcode] | [#18] |
+| 10.4.7.pool | O | Interpret 0808h with F.4 | Use 160-byte text representation | Pool name and extra info | Drop existing suffix | All | P/P | [pool-extra] | [#18] |
+| 10.4.8.format | C | Distinguish 080Bh and migration history from product version | 16 padded ASCII bytes matching label at format, track migration | 2.5.0 plus spaces | Write specification revision as XML version | All | P/P | [formatter] [transport] [host-table] | [#18] |
+| 10.4.9.medium | O | Compare 0820h with label and index volume UUID | 36 UUID bytes without terminator | Matching UUID | Trailing NUL or unrelated UUID | All | P/P | [host-ids] | [#18] |
+| 10.4.10.poolid | O | Compare 0821h with pool UUID when present | Write 36 UUID bytes per F.4 | Pool and volume have different identities | Substitute medium identifier | All | P/P | [host-ids] | [#18] |
+| 10.4.11.example | I | Read synthetic mixture of optional and mandatory entries | Verify lengths, padding and omissions | Mandatory entries alone | Silently shift fields after short text | All | P/P | [formatter] [host-table] | [#18] |
 | 10.5.initial | C | Check 1623h on IP, distinguish absent from active protection | Initialize one unlocked byte on format | New medium with unlocked value | Nonzero lock before destructive operation | Mac | P/S | [authority] [transport] [lock] | [#18] |
 | 10.5.authority | M | Prefer index lock if memory absent or stale, except permanent write error | Respect states 0, 1, 3 and synchronize permitted changes | Locked index and absent MAM | Override lock using stale memory | All | P/P | [authority] [protection] | [#18] |
 | 10.5.error | C | Handle deprecated 2 and partition errors 4, 5 or 6, require recovery or highest-generation read-only access | No ordinary writes, reset only after proven recovery | DP error with alternate IP Full | Trust compromised index and resume writing | All | P/P | [authority] | [#18] |
@@ -177,22 +178,22 @@ Individual reserved attributes are optional. If implemented, their names and sem
 | C.namespace | C | Distinguish ordinary attributes, virtual controls, registered vendor, permissions, hash and pool families | Scope vendor data to vendor.X.Y, avoid reserved collisions | Synthetic vendor field | Treat a stored key as an executable control | All | P/P | [independent] [weeks] [permissions] [segments] | [#17] |
 | C.1.software | O | Report running product, vendor, version and supported specification | Keep these independent of historical formatter data | Different reader version | Substitute formatter identity | All | P/- | [projections] | [#17] |
 | C.2.encryption | O | Expose method and true, false or unknown state | Avoid persisting live drive state as file metadata | Unavailable method | Map unknown to off | All | P/- | [projections] | [#17] |
-| C.2.dump | O | Never execute a control during passive parsing | If supported, explicit write requests a diagnostic dump | Mock controlled invocation | Dump triggered by index contents | All | G/G | - | [#17] |
-| C.3.object | O | Project five object times and UID | Keep projection consistent with index | Directory timestamps | Confuse access and backup | All | P/G | [projections] | [#17] |
-| C.3.location | O | Report first extent partition and start, segment offset per F.1 | Keep locations consistent with rewritten extents | Two ranges and a segment | Use last physical extent | All | P/G | [projections] | [#17] |
+| C.2.dump | O | Never execute a control during passive parsing | If supported, explicit write requests a diagnostic dump | Mock controlled invocation | Dump triggered by index contents | All | P/G | [projections] | [#17] |
+| C.3.object | O | Project five object times and UID | Keep projection consistent with index | Directory timestamps | Confuse access and backup | All | P/P | [projections] [nested-moves] | [#17] |
+| C.3.location | O | Report first extent partition and start, segment offset per F.1 | Keep locations consistent with rewritten extents | Two ranges and a segment | Use last physical extent | All | P/P | [projections] [nested-moves] | [#17] |
 | C.4.commit | O | Read latest index comment | Explicit commit writes recoverable index with message even if unchanged | Message-only change | Skip unchanged commit | All | P/G | [projections] | [#14] |
 | C.4.sync | O | Explicit sync read triggers flush when supported | Write has same effect, unchanged state may avoid new index | Changed and unchanged flushes | Claim clean unmount from sync alone | All | G/G | - | [#14] |
-| C.4.index | O | Project index version, creator, type, generation and time | Refresh after commit | Changed writer in latest delta | Report immutable label instead | All | P/G | [projections] | [#13] |
-| C.4.pointers | O | Expose current location, prior Full and incremental pointer plus count | Reset delta count and use z:0 sentinel with no delta | Full after two deltas | Treat sentinel as seek address | All | P/G | [projections] [moves] | [#13] |
-| C.4.label | O | Project label creator and version, roles, size, compression and format time | Keep format-time fields stable | Swapped physical roles | Conflate label and latest index times | All | P/G | [projections] | [#17] |
-| C.4.policy | O | Expose update flag, policy presence and maximum size | Derive from effective Full | Absent versus zero limit | Report both as same policy | All | P/G | [projections] | [#17] |
+| C.4.index | O | Project index version, creator, type, generation and time | Refresh after commit | Changed writer in latest delta | Report immutable label instead | All | P/P | [projections] [nested-moves] | [#13] |
+| C.4.pointers | O | Expose current location, prior Full and incremental pointer plus count | Reset delta count and use z:0 sentinel with no delta | Full after two deltas | Treat sentinel as seek address | All | P/P | [projections] [moves] [nested-moves] | [#13] |
+| C.4.label | O | Project label creator and version, roles, size, compression and format time | Keep format-time fields stable | Swapped physical roles | Conflate label and latest index times | All | P/P | [projections] [nested-moves] | [#17] |
+| C.4.policy | O | Expose update flag, policy presence and maximum size | Derive from effective Full | Absent versus zero limit | Report both as same policy | All | P/P | [projections] [frozen] | [#17] |
 | C.4.identity | O | Read name, serial, UUID, barcode and formatter vendor, product version and format version | Update MAM on barcode change, keep serial fixed | Replace sticker only | Modify VOL1 or UUID | All | P/G | [projections] | [#18] |
 | C.4.protection | O | Combine advisory, physical, permanent, persistent and partition error flags | Honor immutable bits, mutually exclusive locks and device capabilities | Error implies locked, reserved bits clear | Clear write error by attribute edit | All | P/G | [projections] | [#18] |
-| C.5.capacity | O | Distinguish total and available MiB for each partition | Keep live values separate from stored file attributes | Four distinct capacity values | Treat IP available as DP total | All | G/- | - | [#17] |
-| C.5.usage | O | Report beginning and middle passes, loads, datasets read and written | Retain unavailable sentinel where specified | Unavailable versus zero usage | Assume unknown means unused | All | G/- | - | [#17] |
-| C.5.bytes | O | Report rounded-up compressed read and write counts including marks | Respect field units and unavailable state | Fractional unit with marks | Substitute uncompressed payload | All | G/- | - | [#17] |
-| C.5.health | O | Preserve efficiency scale, encryption status and 64-bit alert flags | Keep distinct unknown representations | Efficiency zero and missing counter | Truncate top alert bit | All | G/- | - | [#17] |
-| C.5.errors | O | Distinguish permanent, recovered and prior-load permanent errors in each direction | Keep unavailable distinct from zero | Different read and write histories | Reuse prior-load value as lifetime | All | G/- | - | [#17] |
+| C.5.capacity | O | Distinguish total and available MiB for each partition | Keep live values separate from stored file attributes | Four distinct capacity values | Treat IP available as DP total | All | P/- | [capacity] | [#17] |
+| C.5.usage | O | Report beginning and middle passes, loads, datasets read and written | Retain unavailable sentinel where specified | Unavailable versus zero usage | Assume unknown means unused | All | P/- | [usage] | [#17] |
+| C.5.bytes | O | Report rounded-up compressed read and write counts including marks | Respect field units and unavailable state | Fractional unit with marks | Substitute uncompressed payload | All | P/- | [traffic] | [#17] |
+| C.5.health | O | Preserve efficiency scale, encryption status and 64-bit alert flags | Keep distinct unknown representations | Efficiency zero and missing counter | Truncate top alert bit | All | P/- | [alerts] | [#17] |
+| C.5.errors | O | Distinguish permanent, recovered and prior-load permanent errors in each direction | Keep unavailable distinct from zero | Different read and write histories | Reuse prior-load value as lifetime | All | P/- | [errors] | [#17] |
 
 ## [Normative Annex F · Optional interoperability profiles](https://www.snia.org/sites/default/files/technical-work/ltfs/release/SNIA-LTFS-Format-2-5-1-Standard.pdf#page=84)
 
@@ -200,25 +201,25 @@ Annex F is normative. Selecting a profile is optional. Apply its conditional rul
 
 | Key | Rule | Read target | Write target | Positive fixture | Counterexample | OS | R/W | Evidence | Issue |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| F.1.span | O | Reconstruct a multi-volume file without host-specific paths | Split with consistent metadata | Three volumes in reverse arrival order | Missing middle volume reported complete | All | P/G | [segments] [span-restore] | [#17] |
-| F.1.1.naming | C | Recognize exact -LTFSsegN suffix with other spanning evidence | Number from 1 by increasing offset | Parts 1, 2 and 3 | Start at zero or duplicate number | All | P/G | [segments] [span-restore] | [#17] |
-| F.1.2.path | C | Require corresponding paths across cartridges | Keep parent directory unchanged | Same path on two volumes | Different parent | All | P/G | [segments] [span-restore] | [#17] |
-| F.1.3.neighbors | C | Resolve adjacent-volume symbolic references as metadata only | Include previous and next where applicable, others optional | Middle segment with both neighbors | Wrong volume or cycle | All | P/G | [segments] [span-restore] | [#17] |
-| F.1.4.offset | C | Validate decimal spannedFileOffset and continuity | Record on each segment only | Starts 0, 40 and 90 | Gap, overlap or ordinary file with offset | All | P/G | [segments] [span-restore] | [#17] |
-| F.1.5.operations | R | Interpret segment attributes at their recording time | Exercise tail append and truncation, rename and random overwrite optional | Truncate then append | Corrupt earlier segments | All | G/G | - | [#14] |
+| F.1.span | O | Reconstruct a multi-volume file without host-specific paths | Split with consistent metadata | Three volumes in reverse arrival order | Missing middle volume reported complete | All | P/G | [segments] [span-restore] [segment-errors] | [#17] |
+| F.1.1.naming | C | Recognize exact -LTFSsegN suffix with other spanning evidence | Number from 1 by increasing offset | Parts 1, 2 and 3 | Start at zero or duplicate number | All | P/G | [segments] [span-restore] [segment-tail] | [#17] |
+| F.1.2.path | C | Require corresponding paths across cartridges | Keep parent directory unchanged | Same path on two volumes | Different parent | All | P/G | [segments] [span-restore] [segment-tail] | [#17] |
+| F.1.3.neighbors | C | Resolve adjacent-volume symbolic references as metadata only | Include previous and next where applicable, others optional | Middle segment with both neighbors | Wrong volume or cycle | All | P/G | [segments] [span-restore] [segment-tail] | [#17] |
+| F.1.4.offset | C | Validate decimal spannedFileOffset and continuity | Record on each segment only | Starts 0, 40 and 90 | Gap, overlap or ordinary file with offset | All | P/G | [segments] [span-restore] [segment-tail] [segment-errors] | [#17] |
+| F.1.5.operations | R | Interpret segment attributes at their recording time | Exercise tail append and truncation, rename and random overwrite optional | Truncate then append | Corrupt earlier segments | All | P/G | [segment-tail] [segment-errors] | [#14] |
 | F.1.6.examples | I | Cover three example topologies with original paths | Generate independent segment graphs | End segments and interior links | Misordered neighbor set | All | P/G | [segments] | [#17] |
-| F.2.permissions | O | Separate retaining native metadata from enforcing it | One entry per permission type, independent opt-in policies | Two platform ACL types | Duplicate type or automatic privilege grant | All | P/G | [permissions] | [#17] |
-| F.2.1.unix | C | Parse decimal user and group with octal mode | Retain Unix fields without mapping unrelated identities | Mode 0640 | Non-octal digit | All | P/G | [permissions] | [#17] |
-| F.2.2.posix | C | Parse POSIX ACL entries, optional defaults and flags | Round-trip named users, groups, masks and other | Default group and mask | Invalid permission triple | All | P/G | [permissions] | [#17] |
-| F.2.3.nfs | C | Read NFSv4 type, flags, mask and mixed-case principal | Preserve ACE order and unsigned hex fields | Ordered allow and deny | 32-bit overflow | All | P/G | [permissions] | [#17] |
-| F.2.4.ntfs | C | Parse NTFS owner and group SIDs and typed ACEs | Preserve SID strings and masks | Two ordered ACEs | Missing group or invalid mask | All | P/G | [permissions] | [#17] |
-| F.3.scope | O | Treat hash checking as an optional service | Keep standardized xattrs distinct from archive manifest digests | No stored hash | Assume independent digests from manifest alone | All | P/P | [independent] [checksum] [weeks] | [#17] |
-| F.3.1.types | C | Recognize crc32sum, md5sum, sha1sum, sha256sum and sha512sum | One per type on ordinary files only | Two distinct hash types | Duplicate algorithm, directory or link hash | All | P/P | [independent] [weeks] | [#17] |
-| F.3.2.hex | C | Validate UTF-8 hex length per algorithm | Emit 8, 32, 40, 64 or 128 digits respectively | 64-digit SHA-256 | Nonhex or odd length | All | P/P | [independent] [weeks] [checksum] | [#17] |
-| F.4.identity | O | Group by pool UUID over mutable names | Preserve identity across rename | Renamed pool | Merge distinct UUIDs sharing a name | All | P/G | [projections] | [#17] |
-| F.4.1.root | O | Read optional mediaPool.name and mediaPool.uuid on root | Retain either or both consistently | Root with UUID only | Use child attribute as membership | All | P/G | [projections] | [#17] |
-| F.4.1.1.mirror | C | Compare memory name and UUID against root | Sync name and preserve additional information on rename | Multibyte truncation and stable UUID | Silently replace pool identity | All | G/G | - | [#18] |
-| F.4.1.1.extra | C | Read bracketed terminal extra data before NUL | Use additionalInfo in MAM only, reserve brackets, trim name at character boundary | Extra data without name | Embedded brackets or extra data in index | All | G/G | - | [#18] |
+| F.2.permissions | O | Separate retaining native metadata from enforcing it | One entry per permission type, independent opt-in policies | Two platform ACL types | Duplicate type or automatic privilege grant | All | P/P | [permissions] [permission-copy] | [#17] |
+| F.2.1.unix | C | Parse decimal user and group with octal mode | Retain Unix fields without mapping unrelated identities | Mode 0640 | Non-octal digit | All | P/P | [permissions] [permission-copy] | [#17] |
+| F.2.2.posix | C | Parse POSIX ACL entries, optional defaults and flags | Round-trip named users, groups, masks and other | Default group and mask | Invalid permission triple | All | P/P | [permissions] [permission-copy] | [#17] |
+| F.2.3.nfs | C | Read NFSv4 type, flags, mask and mixed-case principal | Preserve ACE order and unsigned hex fields | Ordered allow and deny | 32-bit overflow | All | P/P | [permissions] [permission-copy] | [#17] |
+| F.2.4.ntfs | C | Parse NTFS owner and group SIDs and typed ACEs | Preserve SID strings and masks | Two ordered ACEs | Missing group or invalid mask | All | P/P | [permissions] [permission-copy] | [#17] |
+| F.3.scope | O | Treat hash checking as an optional service | Keep standardized xattrs distinct from archive manifest digests | No stored hash | Assume independent digests from manifest alone | All | P/P | [independent] [checksum] [weeks] [hashes] [hash-holes] | [#17] |
+| F.3.1.types | C | Recognize crc32sum, md5sum, sha1sum, sha256sum and sha512sum | One per type on ordinary files only | Two distinct hash types | Duplicate algorithm, directory or link hash | All | P/P | [independent] [weeks] [hashes] [hash-errors] [crc] | [#17] |
+| F.3.2.hex | C | Validate UTF-8 hex length per algorithm | Emit 8, 32, 40, 64 or 128 digits respectively | 64-digit SHA-256 | Nonhex or odd length | All | P/P | [independent] [weeks] [checksum] [hashes] [hash-errors] | [#17] |
+| F.4.identity | O | Group by pool UUID over mutable names | Preserve identity across rename | Renamed pool | Merge distinct UUIDs sharing a name | All | P/P | [projections] [pool-members] | [#17] |
+| F.4.1.root | O | Read optional mediaPool.name and mediaPool.uuid on root | Retain either or both consistently | Root with UUID only | Use child attribute as membership | All | P/P | [projections] [pool-members] | [#17] |
+| F.4.1.1.mirror | C | Compare memory name and UUID against root | Sync name and preserve additional information on rename | Multibyte truncation and stable UUID | Silently replace pool identity | All | P/P | [pool-mirror] | [#18] |
+| F.4.1.1.extra | C | Read bracketed terminal extra data before NUL | Use additionalInfo in MAM only, reserve brackets, trim name at character boundary | Extra data without name | Embedded brackets or extra data in index | All | P/P | [pool-extra] | [#18] |
 
 ## [Informative annexes and project acceptance tests](https://www.snia.org/sites/default/files/technical-work/ltfs/release/SNIA-LTFS-Format-2-5-1-Standard.pdf#page=78)
 
@@ -226,20 +227,21 @@ Annex F is normative. Selecting a profile is optional. Apply its conditional rul
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | D.volume | I | Inspect independently generated simple complete volume | Generate minimal pair | Two complete partitions | One unclosed side | All | P/P | [pair] [independent] [mismatch] | [#16] |
 | E.full | I | Explore richer example combinations | Generate independent tree with sparse, link and attribute cases | Mixed object types | Conflate zero length and sparse | All | P/P | [xml-full] [xml-bad-full] | [#17] |
-| G.charset | I | Compare historical and current character tables | Use prescribed representation per version | Encoded colon and literal percent | Double decoding | All | P/P | [xml-full] [xml-delta] [xml-bad-delta] | [#17] |
+| G.charset | I | Compare historical and current character tables | Use prescribed representation per version | Encoded colon and literal percent | Double decoding | All | P/P | [xml-full] [xml-delta] [xml-bad-delta] [xml-controls] | [#17] |
 | H.1.purpose | I | Distinguish intermediate changes and complete snapshots | Bound checkpoint cost | Small change after Full | Assume delta is whole volume | All | P/P | [replay] [weeks] | [#13] |
-| H.2.legacy | I | Evaluate older reader behavior after interruption | Leave a clean Full for exchange | Clean close after deltas | Discard newer recoverable changes | All | G/P | [replay] | [#13] |
+| H.2.legacy | I | Evaluate older reader behavior after interruption | Leave a clean Full for exchange | Clean close after deltas | Discard newer recoverable changes | All | P/P | [replay] [test-checkpoints] [peer-checkpoints] | [#13] |
 | H.3.walk | I | Traverse both pointer families | Construct valid intertwined chain | Full to delta to Full | Loop across types | All | P/P | [replay] [xml-delta] | [#13] |
 | H.4.ancestors | I | Navigate via unchanged parent shells | Carry enough ancestor context | Deeply nested edit | Detached change | All | P/P | [xml-delta] [xml-bad-delta] | [#13] |
-| H.5.replay | I | Replay in chronological order from a complete base | Compare result against independently built Full | Repeated edits to same file | Reverse order changes final bytes | All | P/G | [replay] [moves] | [#13] |
-| H.6.misc | I | Exercise equivalent state after mixed changes | Document alternate legal representations | Equivalent replay outcomes | Mistake XML order for state | All | G/G | - | [#13] |
+| H.5.replay | I | Replay in chronological order from a complete base | Compare result against independently built Full | Repeated edits to same file | Reverse order changes final bytes | All | P/P | [replay] [moves] [equivalence] | [#13] |
+| H.6.misc | I | Exercise equivalent state after mixed changes | Document alternate legal representations | Equivalent replay outcomes | Mistake XML order for state | All | P/P | [equivalence] | [#13] |
 | I.sources | I | Track bibliography independently from normative references | Keep protocol inputs in provenance register | Edition explicitly recorded | Use implementation source as specification | All | -/- | - | [#16] |
 | 2.2.baseline | T | Record scope of previous release | Separate current direct profile from generic LTFS | Read current direct profile | Accept mixed trial identifiers in baseline profile | All | P/P | [producer] [legacy] [xml-direct] | [#16] |
-| 2.2.actions | T | Compare command schemas and refusal results | Route UI, CLI and MCP through one authorization model | Same offline command on all surfaces | Hidden direct write or parameter drift | All | P/P | [parity] [ui-files] [clients] [directories] [preview] [span-ui] [recover-ui] | [#16] |
-| 2.2.ordinary | T | Read without TapeCraft wrapper, local catalog or creator match | Create a directly browsable ordinary tree | Independent empty folder and Unicode file | Require private manifest | All | P/P | [independent] [weeks] [ui-separate] | [#17] |
+| 2.2.actions | T | Compare command schemas and refusal results | Route UI, CLI and MCP through one authorization model | Same offline command on all surfaces | Hidden direct write or parameter drift | All | P/P | [parity] [ui-files] [clients] [directories] [preview] [span-ui] [recover-ui] [xml-clients] [xml-ui] | [#16] |
+| 2.2.ordinary | T | Read without TapeCraft wrapper, local catalog or creator match | Create a directly browsable ordinary tree | Independent empty folder and Unicode file | Require private manifest | All | P/P | [independent] [weeks] [ui-separate] [exchange] | [#17] |
 | 5.4.append | T | Check original UUID, generation and retained extents | Budget both partitions and require separate append approval with no path to format | Three dated folders | UUID substitution or path collision | All | P/P | [weeks] [history] [ui-approval] [recheck] [budget] | [#14] |
 | 9.2.edits | T | Restore current and earlier trees separately | Create, append, rename, replace and logically delete | Recover old bytes after rename | Claim physical erasure after deletion | All | P/P | [edits] [ui-history] [clients] | [#17] |
-| 10.interrupt | T | Find last provably consistent state at every update boundary | Offer separately authorized recovery, no automatic repair | Failure after data flush | Blank retry or repair on read | All | P/P | [interrupt] [ui-history] [same-load] [recover] [recover-ui] | [#18] |
+| 10.interrupt | T | Find last provably consistent state at every update boundary | Offer separately authorized recovery, no automatic repair | Failure after data flush | Blank retry or repair on read | All | P/P | [interrupt] [ui-history] [same-load] [recover] [recover-ui] [peer-checkpoints] | [#18] |
+| 2.2.virtual | T | Import freshly formatted peer records and restore by digest | Mount TapeCraft records without a catalog and alternate writers | Fresh FUSE mounts with three or four generations | Peer writes an index below the label floor or payload bytes change | Linux | P/P | [exchange] [floor] [corrupt] [peer-checkpoints] | [#19] |
 | 2.2.physical | T | Confirm Windows and Linux paths independently | Keep each transport disabled pending qualification | Read-only reload per OS | Treat adapter discovery as tape proof | Lab | U/U | - | [#10] |
 | 2.2.weekly | T | Independently verify first and last weeks after protected reload | Separate authorized disposable media and separate loads | Three writes, fresh catalog | Compare only cached bytes | Lab | U/U | - | [#15] |
 | 2.2.exchange | T | Import another writer’s tape and verify external digests | Independent reader mounts TapeCraft tree after reload | Reverse roles and alternate writers | Report same-load self-read as interchange | Lab | U/U | - | [#19] |
@@ -345,6 +347,59 @@ The formatter test checks mandatory fields supplied as a vector. It does not cal
 - [patterns] `wildcards_consume_original_graphemes_with_canonical_caseless_literals`
 - [selection] `placement_requires_strict_size_and_any_matching_basename`
 
+### Open reference exchange and expanded offline tests
+
+See [reproduction and boundaries](LTFS-REFERENCE.md). The Python exchange tests require the external LTFS programs. The test-checkpoints generator runs explicitly inside that workflow. All other entries here are offline Rust tests.
+
+- [exchange] `interchange`
+- [floor] `version_boundary`
+- [corrupt] `check_damage`
+- [xml-versions] `numeric_versions_and_label_floor_follow_published_xml_formats`
+- [xml-editions] `published_full_editions_preserve_versions_and_reject_newer_features`
+- [xml-dirattrs] `directory_attributes_survive_rewrite_and_reject_duplicate_containers`
+- [xml-controls] `percent_encoded_controls_round_trip_only_as_name_data`
+- [xml-backup] `missing_backup_defaults_to_creation_only_on_complete_entries`
+- [xml-clients] `cli_and_mcp_share_optional_create_xml_versions_and_reject_invalid_values`
+- [xml-ui] `create_xml_version_choice_is_local_and_controls_verified_partitions`
+- [floor-history] `format_floor_applies_to_both_partition_chains_and_updates_keep_the_edition`
+- [ids] `deletion_recomputes_highest_uid_and_exhaustion_uses_free_ids`
+- [directory-guard] `readonly_directory_and_file_guards_preserve_access_to_children`
+- [link-guard] `readonly_on_symlink_does_not_block_metadata_moves_or_authorize_traversal`
+- [dirattrs] `nested_directory_attributes_survive_child_creation_and_rename`
+- [frozen] `append_retains_frozen_criteria_or_absence_and_refuses_an_illegal_change`
+- [mixed] `index_partition_payload_between_checkpoints_survives_tighter_policy_and_append`
+- [slices] `shared_block_slices_survive_replacement_and_deletion`
+- [equivalence] `chronological_deltas_match_an_independent_full_tree`
+- [hashes] `any_conflicting_checksum_blocks_restore_and_later_history_copy`
+- [hash-errors] `malformed_hashes_and_nonfiles_are_rejected`
+- [hash-holes] `sparse_sha512_and_crc32_cover_logical_zeros_and_survive_append`
+- [crc] `crc32_adccp_check_vector_and_empty_file_are_verified`
+- [host-table] `host_table_checks_widths_and_mandatory_priority`
+- [host-text] `host_text_defaults_to_ascii_and_truncates_at_graphemes`
+- [barcode] `barcode_is_independent_of_volser`
+- [pool-extra] `pool_suffix_is_reserved_for_memory_only`
+- [host-ids] `host_uuids_match_their_own_sources`
+- [pool-members] `pool_membership_uses_root_uuid_across_renames`
+- [pool-mirror] `name_update_preserves_pool_identity_and_memory_suffix`
+- [capacity] `partition_capacity_reports_independent_whole_mib`
+- [usage] `usage_separates_unavailable_from_zero`
+- [traffic] `traffic_rounds_after_including_filemarks`
+- [alerts] `condition_and_alerts_preserve_unknowns_and_latched_bits`
+- [errors] `errors_separate_direction_scope_and_recovery`
+
+- [vcr-change] `a_changed_vcr_requires_same_load_and_post_flush_sampling`
+- [vci-refresh] `refresh_checks_every_complete_partition_and_skips_an_open_tail`
+
+- [interval] `full_checkpoints_bound_incremental_replay`
+- [test-checkpoints] `reference_checkpoints`
+- [peer-checkpoints] `checkpoints`
+
+- [segment-tail] `spanned_restore_tracks_tail_growth_and_truncation_across_three_volumes`
+- [segment-errors] `spanned_gap_and_corrupt_tail_leave_no_partial_output`
+- [permission-copy] `four_permission_formats_survive_append_and_rename_as_passive_metadata`
+- [nested-moves] `nested_moves_keep_identity_and_refresh_only_checkpoint_and_membership_fields`
+- [mutable] `mutable_policy_can_be_replaced_removed_or_frozen_at_full_checkpoints`
+
 ## Qualification record to attach before advancing coverage
 
 For each fixture key record the revision, operating system, tool versions, direction, expected result, actual result and a sanitized test link. For physical runs add controller, drive and media classes, write protection, load history and independent file digests. Keep device identifiers and raw artifacts private. Track an unsupported peer feature separately from a failed TapeCraft case. Use independent implementations only as black boxes under [#19]. The table does not grant authorization for any device operation.
@@ -423,3 +478,48 @@ For each fixture key record the revision, operating system, tool versions, direc
 [preview]: ../crates/tapecraft/tests/parity.rs
 [patterns]: ../crates/tapecraft-ltfs/src/standard/placement.rs
 [selection]: ../crates/tapecraft-ltfs/src/standard/placement.rs
+[exchange]: ../scripts/check-reference.py
+[floor]: ../scripts/check-reference.py
+[corrupt]: ../scripts/check-reference.py
+[xml-versions]: ../crates/tapecraft-ltfs/src/standard/tests.rs
+[xml-editions]: ../crates/tapecraft-ltfs/src/standard/tests.rs
+[xml-dirattrs]: ../crates/tapecraft-ltfs/src/standard/tests.rs
+[xml-controls]: ../crates/tapecraft-ltfs/src/standard/tests.rs
+[xml-backup]: ../crates/tapecraft-ltfs/src/standard/tests.rs
+[xml-clients]: ../crates/tapecraft/tests/parity.rs
+[xml-ui]: ../crates/tapecraft-ui/src/tests/ltfs_files.rs
+[floor-history]: ../crates/tapecraft-image/src/tests.rs
+[ids]: ../crates/tapecraft-image/src/tests.rs
+[directory-guard]: ../crates/tapecraft-image/src/tests.rs
+[link-guard]: ../crates/tapecraft-image/src/tests.rs
+[dirattrs]: ../crates/tapecraft-image/src/tests.rs
+[frozen]: ../crates/tapecraft-image/src/tests.rs
+[mixed]: ../crates/tapecraft-image/src/tests.rs
+[slices]: ../crates/tapecraft-image/src/tests/equivalence.rs
+[equivalence]: ../crates/tapecraft-image/src/tests/equivalence.rs
+[hashes]: ../crates/tapecraft-image/src/tests.rs
+[hash-errors]: ../crates/tapecraft-image/src/tests.rs
+[hash-holes]: ../crates/tapecraft-image/src/tests.rs
+[crc]: ../crates/tapecraft-image/src/tests.rs
+[host-table]: ../crates/tapecraft-ltfs/src/coherency/host/tests.rs
+[host-text]: ../crates/tapecraft-ltfs/src/coherency/host/tests.rs
+[barcode]: ../crates/tapecraft-ltfs/src/coherency/host/tests.rs
+[pool-extra]: ../crates/tapecraft-ltfs/src/coherency/host/tests.rs
+[host-ids]: ../crates/tapecraft-ltfs/src/coherency/host/tests.rs
+[pool-members]: ../crates/tapecraft-ltfs/src/coherency/host/tests.rs
+[pool-mirror]: ../crates/tapecraft-ltfs/src/coherency/host/tests.rs
+[capacity]: ../crates/tapecraft-ltfs/src/health.rs
+[usage]: ../crates/tapecraft-ltfs/src/health.rs
+[traffic]: ../crates/tapecraft-ltfs/src/health.rs
+[alerts]: ../crates/tapecraft-ltfs/src/health.rs
+[errors]: ../crates/tapecraft-ltfs/src/health.rs
+[vcr-change]: ../crates/tapecraft-ltfs/src/coherency/refresh.rs
+[vci-refresh]: ../crates/tapecraft-ltfs/src/coherency/refresh.rs
+[interval]: ../crates/tapecraft-image/src/tests/equivalence.rs
+[test-checkpoints]: ../crates/tapecraft-image/src/tests/equivalence.rs
+[peer-checkpoints]: ../scripts/check-reference.py
+[segment-tail]: ../crates/tapecraft-image/src/tests/segments.rs
+[segment-errors]: ../crates/tapecraft-image/src/tests/segments.rs
+[permission-copy]: ../crates/tapecraft-image/src/tests/segments.rs
+[nested-moves]: ../crates/tapecraft-image/src/tests.rs
+[mutable]: ../crates/tapecraft-image/src/tests.rs

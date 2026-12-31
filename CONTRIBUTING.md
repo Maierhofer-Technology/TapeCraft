@@ -12,6 +12,8 @@ cargo test --locked --workspace
 cargo run --locked -- run check_media '{"drive":6,"medium":"5"}'
 ```
 
+For LTFS changes, also run the [open reference exchange](docs/LTFS-REFERENCE.md#reproduce) or check the separate Linux workflow. The test uses only generated partition files and the file backend.
+
 The workspace tests include synthetic archive, LTFS and cartridge fixtures. Cover all [catalog operations](docs/AUTOMATION.md) in offline CLI/MCP checks. Use rejected requests for physical operations. Test denial of tape writes without a matching server grant and installation without desktop approval. Keep release tests offline with local fixtures. For release changes also run `cargo test --locked --workspace --release` and package on the target OS.
 
 Routine tests must never move or write a tape. Review the [protocol sources](docs/SOURCES.md) and [hardware test boundaries](docs/RECOVERY.md) before any separately authorized trial. Distinguish same-load readback from recovery after an independent reload.

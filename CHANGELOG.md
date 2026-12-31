@@ -1,7 +1,8 @@
 # TapeCraft 0.1.4 · Unreleased
 
 - Add [six shared offline LTFS commands](docs/LTFS-IMAGES.md) to desktop, CLI and MCP. Create a plain tree, browse generations, restore selections, assemble segmented files and plan verified changes in new directories.
-- Check partition pairs, Full and Incremental indexes, extents, locks and stored SHA-256 values. Review and copy the last confirmed pair after an interrupted tail. Direct physical append remains unavailable.
+- Check partition pairs, Full and Incremental indexes, extents, locks and all five Annex F.3 checksum types. Review and copy the last confirmed pair after an interrupted tail. Direct physical append remains unavailable.
+- Verify [two-way LTFS interchange](docs/LTFS-REFERENCE.md) with the pinned open reference file backend. Choose XML 2.4.0 (default) or 2.5.0 when creating offline volumes. Reject an index below the label version.
 - Inspect standalone label and index XML. Publish the [LTFS test matrix](docs/LTFS-CONFORMANCE.md), including limits and open hardware tests. No backward compatibility guarantee for direct tape profiles and their local catalogs.
 
 # TapeCraft 0.1.3
