@@ -6,6 +6,7 @@ use xml::attribute::OwnedAttribute;
 use xml::reader::{EventReader, ParserConfig, XmlEvent};
 
 pub mod coherency;
+pub mod health;
 mod layout;
 pub mod standard;
 pub use layout::{BLOCK, Payload, Plan, plan, read_plan, validate_volume};

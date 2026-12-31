@@ -5,6 +5,8 @@
 //! excluding SCSI framing. Read-only inspection never requires good MAM.
 //! TapeCraft applies a narrower safety policy to a proposed append.
 
+pub mod host;
+
 const CLIENT_BYTES: usize = 43;
 const MIB: u64 = 1 << 20;
 
@@ -189,7 +191,7 @@ pub fn check_formatter(
         || company.trim_ascii_end() != vendor.as_bytes()[..vendor.len().min(8)].trim_ascii_end()
         || !name.starts_with(b"LTFS ")
         || version.trim_ascii_end() != product_version.as_bytes()
-        || format.trim_ascii_end() != b"2.5.0"
+        || format.trim_ascii_end() != crate::standard::VERSION.as_bytes()
     {
         return Err(invalid);
     }
