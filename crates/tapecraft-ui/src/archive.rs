@@ -3,27 +3,110 @@ use super::*;
 pub(super) struct Form {
     pub(super) invalid_path: bool,
     source: String,
+    index_file: String,
     pub(super) archive: String,
     pub(super) destination: String,
+    pub(super) destination_error: Option<String>,
     pub(super) drive: usize,
     medium: usize,
+    pub(super) tape_source: String,
+    pub(super) volume_id: String,
+    pub(super) volume_name: String,
+    pub(super) volume_uuid: String,
+    pub(super) reference: reference::Reference,
+    pub(super) catalog: String,
+    pub(super) query: String,
+    pub(super) page_offset: u32,
+    pub(super) hardware_compression: bool,
+    pub(super) confirmation: String,
 }
 const MEDIA: [&str; 7] = ["5", "6", "7", "8", "9", "10", "M8"];
-impl Form {
-    pub(super) fn args(&self, spec: &Spec) -> Value {
+const CONFIRM_WRITE: &str = "WRITE BLANK LTO-8";
+impl Tab {
+    pub(super) fn can_submit(&self) -> bool {
+        if self.job.is_some()
+            || (matches!(self.active, Action::RestoreItem | Action::ExportCatalog)
+                && matches!(self.outcome, Some(Ok(_))))
+        {
+            return false;
+        }
+        let direct = || {
+            cfg!(target_os = "macos")
+                && self.cartridge_drive_id().is_some()
+                && self.has_lto8_drive()
+        };
+        match self.active {
+            Action::ReadCartridge => self.cartridge_drive_id().is_some(),
+            Action::IndexTape => direct(),
+            Action::SearchCatalog => !self.form.catalog.trim().is_empty(),
+            Action::ExportCatalog => {
+                !self.form.catalog.trim().is_empty()
+                    && self.form.volume_uuid.len() == 36
+                    && self.form.has_destination()
+            }
+            Action::RestoreItem => {
+                direct() && self.form.reference.valid() && self.form.has_destination()
+            }
+            Action::ReadTape => direct() && !self.form.destination.is_empty(),
+            Action::WriteTape => {
+                direct()
+                    && !self.form.tape_source.is_empty()
+                    && core::validate_volume(&self.form.volume_id, &self.form.volume_name).is_ok()
+                    && self.form.confirmation == CONFIRM_WRITE
+            }
+            _ => true,
+        }
+    }
+
+    // Consume this exact confirmation before handing the request to the worker.
+    // A retry after any error always requires a fresh confirmation.
+    pub(super) fn take_request(&mut self) -> Option<Value> {
+        if !self.can_submit() {
+            return None;
+        }
+        if matches!(self.active, Action::RestoreItem | Action::ExportCatalog)
+            && let Some(message) = reference::destination_error(&self.form.destination)
+        {
+            self.form.destination_error = Some(message);
+            return None;
+        }
+        let arguments = self.arguments()?;
+        self.form.confirmation.clear();
+        Some(arguments)
+    }
+
+    pub(super) fn arguments(&self) -> Option<Value> {
         let mut input = json!({});
-        for field in spec.fields {
+        for field in spec(self.active).fields {
             input[field.key()] = match field {
                 Field::Version => unreachable!("Updates own the version field"),
-                Field::Source => json!(self.source),
-                Field::Archive => json!(self.archive),
-                Field::Destination => json!(self.destination),
-                Field::Drive => json!(5 + self.drive),
-                Field::Medium => json!(MEDIA[self.medium]),
+                Field::Source if self.active == Action::WriteTape => json!(self.form.tape_source),
+                Field::Source => json!(self.form.source),
+                Field::IndexFile => json!(self.form.index_file),
+                Field::Archive => json!(self.form.archive),
+                Field::Destination => json!(self.form.destination),
+                Field::DriveId => json!(self.cartridge_drive_id()?),
+                Field::VolumeId => json!(self.form.volume_id),
+                Field::VolumeName => json!(self.form.volume_name),
+                Field::VolumeUuid => json!(self.form.volume_uuid),
+                Field::Reference => json!(self.form.reference.path()),
+                Field::Catalog => json!(self.form.catalog),
+                Field::Query => json!(self.form.query),
+                Field::Page => json!(self.form.page()),
+                Field::Compression => json!(if self.form.hardware_compression {
+                    "hardware"
+                } else {
+                    "off"
+                }),
+                Field::Confirmation => json!(self.form.confirmation),
+                Field::Drive => json!(5 + self.form.drive),
+                Field::Medium => json!(MEDIA[self.form.medium]),
             };
         }
-        input
+        Some(input)
     }
+}
+impl Form {
     pub(super) fn draw(&mut self, ui: &mut Ui, spec: &Spec) -> bool {
         let mut changed = false;
 
@@ -54,20 +137,110 @@ impl Form {
                     continue;
                 }
                 Field::Version => unreachable!("Updates own the version field"),
+                Field::DriveId => continue, // Shared inventory picker above this form.
+                Field::VolumeId => {
+                    changed |= self.volume_fields(ui);
+                    continue;
+                }
+                Field::VolumeName => continue, // Paired with the volume ID.
+                Field::VolumeUuid => {
+                    let label = ui.label("LTFS UUID");
+                    changed |= edit(
+                        ui,
+                        ui.available_width(),
+                        TextEdit::singleline(&mut self.volume_uuid)
+                            .hint_text("Paste a UUID or choose Export tape in Search catalog"),
+                    )
+                    .labelled_by(label.id)
+                    .changed();
+                    continue;
+                }
+                Field::Reference => {
+                    if self.reference.draw(ui) {
+                        self.destination.clear();
+                        self.destination_error = None;
+                        changed = true;
+                    }
+                    continue;
+                }
+                Field::Catalog => (
+                    if matches!(spec.action, Action::SearchCatalog | Action::ExportCatalog) {
+                        "Local catalog folder"
+                    } else {
+                        "Local catalog folder (optional)"
+                    },
+                    &mut self.catalog,
+                ),
+                Field::Query => {
+                    let label = ui.label("VOLSER, volume name, file path or UUID");
+                    changed |= edit(
+                        ui,
+                        ui.available_width(),
+                        TextEdit::singleline(&mut self.query)
+                            .hint_text("Leave empty to list all tapes"),
+                    )
+                    .labelled_by(label.id)
+                    .changed();
+                    continue;
+                }
+                Field::Page => continue, // Previous and next buttons in the results.
+                Field::Compression => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Compression");
+                        changed |= ui
+                            .selectable_value(&mut self.hardware_compression, false, "Off")
+                            .changed();
+                        changed |= ui
+                            .selectable_value(&mut self.hardware_compression, true, "Hardware")
+                            .changed();
+                        ui.label(caption(ui, "No encryption"));
+                    });
+                    continue;
+                }
+                Field::Confirmation => {
+                    if changed {
+                        self.confirmation.clear();
+                    }
+                    ui.separator();
+                    ui.strong("Formatting erases all data on this cartridge.");
+                    ui.label("Use only a new, empty, expendable LTO-8 RW test cartridge. No append. Keep the original files.");
+                    let label = ui.label(format!("Type {CONFIRM_WRITE} to confirm"));
+                    changed |= edit(
+                        ui,
+                        ui.available_width(),
+                        TextEdit::singleline(&mut self.confirmation).font(TextStyle::Monospace),
+                    )
+                    .labelled_by(label.id)
+                    .changed();
+                    continue;
+                }
+                Field::Source if spec.action == Action::WriteTape => {
+                    ("Source folder", &mut self.tape_source)
+                }
                 Field::Source => ("Source folder", &mut self.source),
+                Field::IndexFile => ("LTFS index XML", &mut self.index_file),
                 Field::Archive => ("Archive folder", &mut self.archive),
+                Field::Destination if spec.action == Action::IndexVolume => {
+                    ("New local catalog folder", &mut self.destination)
+                }
                 Field::Destination => ("New destination folder", &mut self.destination),
             };
             let dest = *field == Field::Destination;
+            let optional_catalog = *field == Field::Catalog
+                && !matches!(spec.action, Action::SearchCatalog | Action::ExportCatalog);
+            let xml = *field == Field::IndexFile;
             let response = ui.label(label);
             ui.horizontal(|ui| {
                 let editor = TextEdit::singleline(value).hint_text(if dest {
                     "Choose a parent or type a new path"
+                } else if xml {
+                    "Choose a file or type an absolute path"
+                } else if optional_catalog {
+                    "Leave empty to skip saving"
                 } else {
                     "Choose a folder or type an absolute path"
                 });
-                let edited = ui
-                    .add_sized([ui.available_width() - 122., 34.], editor)
+                let edited = edit(ui, ui.available_width() - 122., editor)
                     .labelled_by(response.id)
                     .changed();
                 if edited {
@@ -77,13 +250,22 @@ impl Form {
                 if ui
                     .button(if dest { "Parent…" } else { "Browse…" })
                     .clicked()
-                    && let Some(mut path) = rfd::FileDialog::new().set_title(label).pick_folder()
+                    && let Some(mut path) = {
+                        let dialog = rfd::FileDialog::new().set_title(label);
+                        if xml {
+                            dialog.pick_file()
+                        } else {
+                            dialog.pick_folder()
+                        }
+                    }
                 {
                     if dest {
-                        path.push(if spec.action == Action::Create {
-                            "TapeCraft Archive"
-                        } else {
-                            "Restored files"
+                        path.push(match spec.action {
+                            Action::Create => "TapeCraft Archive",
+                            Action::IndexVolume => "Volume catalog",
+                            Action::ExportCatalog => "TapeCraft references",
+                            Action::CopyFiles => "Copied files",
+                            _ => "Restored files",
                         });
                     }
                     self.invalid_path = false;
@@ -96,19 +278,49 @@ impl Form {
                     changed = true;
                 }
             });
+            if optional_catalog && !value.is_empty() {
+                ui.label(caption(
+                    ui,
+                    "File names and paths will be saved in this folder.",
+                ));
+            }
+            if dest && matches!(spec.action, Action::RestoreItem | Action::ExportCatalog) {
+                if changed {
+                    self.destination_error = reference::destination_error(value);
+                }
+                if let Some(message) = &self.destination_error {
+                    ui.colored_label(ui.visuals().error_fg_color, message);
+                }
+            }
         }
         if self.invalid_path {
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                "Choose a folder with a UTF-8 path.",
-            );
+            ui.colored_label(ui.visuals().error_fg_color, "Choose a UTF-8 path.");
+        }
+        if changed {
+            self.page_offset = 0;
         }
         changed
     }
 }
 
-pub(super) fn activity(ui: &mut Ui, out: &Outcome) {
+pub(super) fn activity(ui: &mut Ui, out: &Outcome, action: Action) {
     ui.label(RichText::new(&out.summary).strong().size(15.));
+    if matches!(
+        action,
+        Action::ReadTape | Action::IndexTape | Action::WriteTape | Action::RestoreItem
+    ) {
+        catalog::identity(ui, &out.details);
+        if action == Action::RestoreItem {
+            reference::selection(ui, &out.details);
+        }
+        catalog::performance(ui, &out.details);
+        if let Some(status) = out.details["catalog_status"].as_str() {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Catalog");
+                ui.label(status);
+            });
+        }
+    }
     if let Some(drives) = out.details["drives"].as_array() {
         for d in drives {
             ui.label(format!(
@@ -141,7 +353,24 @@ pub(super) fn activity(ui: &mut Ui, out: &Outcome) {
         if out.details["truncated"] == true {
             ui.label(caption(
                 ui,
-                "First 50 files shown. The manifest contains the full catalog.",
+                match out.evidence {
+                    _ if matches!(
+                        action,
+                        Action::ReadTape
+                            | Action::IndexTape
+                            | Action::WriteTape
+                            | Action::RestoreItem
+                    ) =>
+                    {
+                        "Showing a preview of the tape files."
+                    }
+                    "ltfs_index_xml" => "First 50 files shown. See the XML for the complete index.",
+                    "filesystem_catalog" => {
+                        "First 50 files shown. See catalog.json for the complete list."
+                    }
+                    "filesystem_copy" => "First 50 files shown. All files were checked.",
+                    _ => "First 50 files shown. The manifest contains the full catalog.",
+                },
             ));
         }
     }

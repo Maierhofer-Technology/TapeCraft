@@ -8,6 +8,10 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
+pub mod tape;
+mod volume;
+pub use volume::{Catalog, copy_files, index_volume};
+
 const FORMAT: &str = "tapecraft-archive-v1";
 const INDEX: &str = "manifest.json";
 const DATA: &str = "data";
@@ -32,6 +36,11 @@ pub struct Entry {
 }
 
 fn preflight(manifest: &Manifest, limit: u64) -> Result<(), String> {
+    let future_digests = (manifest.files.len() as u64).saturating_mul(64);
+    check_json_size(manifest, future_digests, limit)
+}
+
+fn check_json_size(value: &impl Serialize, extra: u64, limit: u64) -> Result<(), String> {
     struct Size(u64);
     impl Write for Size {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -42,10 +51,10 @@ fn preflight(manifest: &Manifest, limit: u64) -> Result<(), String> {
             Ok(())
         }
     }
-    let mut size = Size((manifest.files.len() as u64).saturating_mul(64));
-    serde_json::to_writer_pretty(&mut size, manifest).map_err(|e| e.to_string())?;
+    let mut size = Size(extra);
+    serde_json::to_writer_pretty(&mut size, value).map_err(|e| e.to_string())?;
     if size.0 > limit {
-        return Err("Manifest too large. Split the source into smaller archives.".into());
+        return Err("Index too large. Split the source into smaller folders.".into());
     }
     Ok(())
 }
@@ -58,16 +67,8 @@ pub fn create(source: &Path, destination: &Path) -> Result<Manifest, String> {
     // from an empty string in the inventory to 64 unescaped ASCII bytes.
     preflight(&manifest, MAX_INDEX)?;
     let mut output = Output::new(&source, destination)?;
-    let data = output.mkdir(DATA)?;
-    for dir in &manifest.directories {
-        output.mkdir(Path::new(DATA).join(dir))?;
-    }
-    let mut buffer = vec![0; 1024 * 1024];
-    for entry in &mut manifest.files {
-        let mut file = output.file(data.join(&entry.path))?;
-        entry.sha256 = transfer(&source, entry, &mut file, &mut buffer)?;
-        file.sync_all().map_err(|e| at(&entry.path, e))?;
-    }
+    output.mkdir(DATA)?;
+    output.copy_tree(&source, Path::new(DATA), &mut manifest)?;
 
     // Write the manifest last. An interrupted copy has no usable index.
     let index = output.path.join(INDEX);
@@ -204,7 +205,7 @@ fn at(path: impl AsRef<Path>, error: impl std::fmt::Display) -> String {
     format!("{}: {error}", path.as_ref().display())
 }
 
-fn checked_metadata(path: &Path) -> Result<Metadata, String> {
+pub fn checked_metadata(path: &Path) -> Result<Metadata, String> {
     let metadata = fs::symlink_metadata(path).map_err(|e| at(path, e))?;
     #[cfg(windows)]
     {
@@ -230,6 +231,10 @@ pub fn canonical_directory(path: &Path) -> Result<PathBuf, String> {
 }
 
 fn inventory(base: &Path) -> Result<Manifest, String> {
+    inventory_tree(base, true)
+}
+
+fn inventory_tree(base: &Path, portable: bool) -> Result<Manifest, String> {
     let base = canonical_directory(base)?;
     let mut pending = vec![String::new()];
     let mut manifest = Manifest {
@@ -238,6 +243,9 @@ fn inventory(base: &Path) -> Result<Manifest, String> {
         directories: Vec::new(),
         total_bytes: 0,
     };
+    // Bound a directory walk before serializing an index. Every path needs at
+    // least its UTF-8 bytes and delimiters in the final representation.
+    let mut budget = MAX_INDEX;
     while let Some(parent) = pending.pop() {
         let dir = base.join(&parent);
         let mut names = HashSet::new();
@@ -247,8 +255,11 @@ fn inventory(base: &Path) -> Result<Manifest, String> {
                 .file_name()
                 .into_string()
                 .map_err(|_| at(&dir, "Non-UTF-8 name"))?;
-            if !portable_name(&name) || !names.insert(name.to_lowercase()) {
+            if portable && (!portable_name(&name) || !names.insert(name.to_lowercase())) {
                 return Err(at(child.path(), "Non-portable name or case collision"));
+            }
+            if name.contains(char::is_control) {
+                return Err("Control characters in file names are unsupported".into());
             }
             let path = if parent.is_empty() {
                 name
@@ -259,6 +270,10 @@ fn inventory(base: &Path) -> Result<Manifest, String> {
                 return Err(at(child.path(), "Exceeded the 128-component path limit"));
             }
             let metadata = checked_metadata(&child.path())?;
+            let cost = if metadata.is_dir() { 7 } else { 40 };
+            budget = budget
+                .checked_sub(path.len() as u64 + cost)
+                .ok_or("Inventory exceeds 64 MiB. Choose a smaller source folder.")?;
             if metadata.is_dir() {
                 pending.push(path.clone());
                 manifest.directories.push(path);
@@ -337,6 +352,10 @@ struct Output {
 
 impl Output {
     fn new(source: &Path, destination: &Path) -> Result<Self, String> {
+        Self::create(Some(source), destination)
+    }
+
+    fn create(source: Option<&Path>, destination: &Path) -> Result<Self, String> {
         let name = destination
             .file_name()
             .ok_or("Choose a new directory name")?;
@@ -345,7 +364,7 @@ impl Output {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         let parent = parent.canonicalize().map_err(|e| at(parent, e))?;
-        if parent.starts_with(source) {
+        if source.is_some_and(|path| parent.starts_with(path)) {
             return Err("Destination must be outside the source directory".into());
         }
         let path = new_child(&parent, name)?;
@@ -378,6 +397,25 @@ impl Output {
         let file = File::create_new(&path).map_err(|e| at(&path, e))?;
         self.files.push(path);
         Ok(file)
+    }
+
+    fn copy_tree(
+        &mut self,
+        source: &Path,
+        prefix: &Path,
+        manifest: &mut Manifest,
+    ) -> Result<(), String> {
+        for dir in &manifest.directories {
+            self.mkdir(prefix.join(dir))?;
+        }
+        let data = self.path.join(prefix);
+        let mut buffer = vec![0; 1024 * 1024];
+        for entry in &mut manifest.files {
+            let mut file = self.file(data.join(&entry.path))?;
+            entry.sha256 = transfer(source, entry, &mut file, &mut buffer)?;
+            file.sync_all().map_err(|e| at(&entry.path, e))?;
+        }
+        Ok(())
     }
 }
 

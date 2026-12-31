@@ -47,6 +47,16 @@ fn desktop_registry_cli_and_mcp_agree_on_every_operation() {
     let src = root.join("input");
     fs::create_dir(&src).unwrap();
     fs::write(src.join("payload"), b"synthetic data").unwrap();
+    let xml = root.join("export.xml");
+    fs::write(
+        &xml,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+        <ltfsindex version="2.5.0"><generationnumber>5</generationnumber>
+        <directory><name>Test</name><contents>
+        <file><name>payload</name><length>14</length></file>
+        </contents></directory></ltfsindex>"#,
+    )
+    .unwrap();
     let cli = binary().arg("commands").output().unwrap();
     assert!(cli.status.success());
     let catalog: Value = serde_json::from_slice(&cli.stdout).unwrap();
@@ -62,7 +72,26 @@ fn desktop_registry_cli_and_mcp_agree_on_every_operation() {
             let archive = root.join(format!("{prefix}-archive"));
             match spec.action {
                 Action::Discover | Action::Diagnose => json!({}),
+                Action::ReadCartridge | Action::IndexTape => json!({"drive_id":""}),
+                Action::WriteTape => {
+                    json!({"drive_id":"","source":src,"volume_id":"ARC001","volume_name":"Archive","compression":"off","confirmation":""})
+                }
+                Action::SearchCatalog => json!({"catalog":root,"query":"","page":1}),
+                Action::ExportCatalog => {
+                    json!({"catalog":root,"volume_uuid":"invalid","destination":root.join("never")})
+                }
+                Action::RestoreItem => {
+                    json!({"drive_id":"","reference":root.join("ref.tapecraft"),"destination":root.join("never")})
+                }
+                Action::ReadTape => json!({"drive_id":"","destination":root.join("never")}),
                 Action::Compatibility => json!({"drive":7,"medium":"5"}),
+                Action::IndexVolume => {
+                    json!({"source":src,"destination":root.join(format!("{prefix}-index"))})
+                }
+                Action::InspectLtfs => json!({"index_file":xml}),
+                Action::CopyFiles => {
+                    json!({"source":src,"destination":root.join(format!("{prefix}-copy"))})
+                }
                 Action::Create => json!({"source":src,"destination":archive}),
                 Action::Inspect | Action::Verify => json!({"archive":archive}),
                 Action::Restore => {
@@ -78,6 +107,12 @@ fn desktop_registry_cli_and_mcp_agree_on_every_operation() {
             .output()
             .unwrap();
         let rejection = match spec.action {
+            Action::ExportCatalog => Some("full LTFS UUID"),
+            Action::ReadCartridge
+            | Action::IndexTape
+            | Action::WriteTape
+            | Action::ReadTape
+            | Action::RestoreItem => Some("Select a tape drive"),
             Action::CheckUpdate => Some("takes no arguments"),
             Action::InstallUpdate => Some("desktop app"),
             _ => None,
@@ -99,6 +134,23 @@ fn desktop_registry_cli_and_mcp_agree_on_every_operation() {
                 data.to_string()
             );
             assert!(data["summary"].is_string());
+            if matches!(
+                spec.action,
+                Action::InspectLtfs | Action::IndexVolume | Action::CopyFiles
+            ) {
+                assert_eq!(data["details"]["file_count"], 1);
+                assert_eq!(data["details"]["total_bytes"], 14);
+                assert_eq!(data["details"]["preview"][0]["path"], "payload");
+                assert_eq!(spec.writes(), spec.action != Action::InspectLtfs);
+                assert_eq!(
+                    data["evidence"],
+                    match spec.action {
+                        Action::InspectLtfs => "ltfs_index_xml",
+                        Action::IndexVolume => "filesystem_catalog",
+                        _ => "filesystem_copy",
+                    }
+                );
+            }
             if spec.action == Action::Diagnose {
                 assert_eq!(data["evidence"], "adapter_inventory");
                 assert_eq!(data["details"]["physical_io"], false);
@@ -126,11 +178,234 @@ fn desktop_registry_cli_and_mcp_agree_on_every_operation() {
         }
     }
     for prefix in ["cli", "mcp"] {
+        let index = root.join(format!("{prefix}-index/catalog.json"));
+        let saved: Value = serde_json::from_slice(&fs::read(index).unwrap()).unwrap();
+        assert_eq!(saved["files"][0], json!({"path":"payload","bytes":14}));
+        assert_eq!(
+            fs::read(root.join(format!("{prefix}-copy/payload"))).unwrap(),
+            b"synthetic data"
+        );
         assert_eq!(
             fs::read(root.join(format!("{prefix}-restore/payload"))).unwrap(),
             b"synthetic data"
         );
     }
+}
+
+#[test]
+fn export_catalog_cli_and_mcp_create_identical_offline_references() {
+    use tapecraft_ltfs::{Payload, plan};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("allowed");
+    fs::create_dir(&root).unwrap();
+    let uuid = "98557ca8-5e1b-46fa-a009-534e02e012d4";
+    // An index-only catalog is sufficient. There is no source file or device.
+    let layout = plan(
+        uuid,
+        "2026-03-01T10:30:01.000000000Z",
+        &["data".into(), "data/docs".into(), "data/docs/empty".into()],
+        &[
+            Payload {
+                path: "manifest.json".into(),
+                bytes: 320,
+            },
+            Payload {
+                path: "data/docs/Note.txt".into(),
+                bytes: 14,
+            },
+            Payload {
+                path: "data/zero".into(),
+                bytes: 0,
+            },
+        ],
+        false,
+        "ARC001",
+        "Bücher & Maps",
+    )
+    .unwrap();
+    tapecraft_catalog::save(&root, &layout, None).unwrap();
+    let cli_dir = temp.path().join("cli");
+    let mcp_dir = root.join("mcp");
+    let args = |destination: &std::path::Path| json!({"catalog":root, "volume_uuid":uuid, "destination":destination});
+    let cli = binary()
+        .args(["run", "export_catalog", &args(&cli_dir).to_string()])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let expected: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(expected["evidence"], "catalog_export");
+    assert_eq!(expected["details"]["reference_count"], 5);
+    assert_eq!(expected["details"]["directory_count"], 2);
+    assert_eq!(expected["details"]["file_count"], 2);
+    assert_eq!(expected["details"]["physical_io"], false);
+    let replies = messages(&root, &[init(), call(1, "export_catalog", args(&mcp_dir))]);
+    assert_eq!(replies[1]["result"]["isError"], false, "{replies:?}");
+    assert_eq!(replies[1]["result"]["structuredContent"], expected);
+    assert_eq!(
+        replies[1]["result"]["content"][0]["text"],
+        expected.to_string()
+    );
+    for (link, path, directory) in [
+        ("Restore this folder.tapecraft", "", true),
+        ("docs/Restore this folder.tapecraft", "docs", true),
+        (
+            "docs/empty/Restore this folder.tapecraft",
+            "docs/empty",
+            true,
+        ),
+        ("docs/Note.txt.tapecraft", "docs/Note.txt", false),
+        ("zero.tapecraft", "zero", false),
+    ] {
+        let document = mcp_dir.join(link);
+        assert_eq!(
+            fs::read(cli_dir.join(link)).unwrap(),
+            fs::read(&document).unwrap()
+        );
+        assert_eq!(
+            core::reference_info(document.to_str().unwrap()).unwrap(),
+            json!({"volume_id":"ARC001", "volume_uuid":uuid, "volume_name":"Bücher & Maps",
+                "generation":1, "path":path, "directory":directory})
+        );
+    }
+    for tree in [&cli_dir, &mcp_dir] {
+        assert!(!tree.join("docs/Note.txt").exists());
+        assert!(!tree.join("zero").exists());
+        assert!(!tree.join("manifest.json").exists());
+    }
+}
+
+#[test]
+fn catalog_exports_and_item_references_obey_automation_roots() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("allowed");
+    fs::create_dir(&root).unwrap();
+    let outside = temp.path().join("outside");
+    let destination = root.join("unused");
+    let uuid = "98557ca8-5e1b-46fa-a009-534e02e012d4";
+    // This must be rejected by the read root before parsing or discovering drives.
+    let reference = temp.path().join("outside.tapecraft");
+    fs::write(&reference, b"not JSON").unwrap();
+    let responses = messages(
+        &root,
+        &[
+            init(),
+            call(
+                1,
+                "export_catalog",
+                json!({"catalog":temp.path(), "volume_uuid":uuid, "destination":destination}),
+            ),
+            call(
+                2,
+                "export_catalog",
+                json!({"catalog":root, "volume_uuid":uuid, "destination":outside}),
+            ),
+            call(
+                3,
+                "restore_item",
+                json!({"drive_id":"synthetic", "reference":reference, "destination":destination}),
+            ),
+            call(
+                4,
+                "restore_item",
+                json!({"drive_id":"synthetic", "reference":root.join("../outside.tapecraft"), "destination":destination}),
+            ),
+        ],
+    );
+    assert_eq!(responses.len(), 5);
+    for (response, reason) in
+        responses[1..]
+            .iter()
+            .zip(["read root", "write root", "read root", "read root"])
+    {
+        assert_eq!(response["result"]["isError"], true, "{response}");
+        assert!(
+            response["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(reason),
+            "{response}"
+        );
+    }
+    assert!(!outside.exists() && !destination.exists());
+}
+
+#[test]
+fn volume_commands_enforce_roots_and_refuse_device_instructions() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("allowed");
+    fs::create_dir(&root).unwrap();
+    let outside = temp.path().join("new");
+    let xml = root.join("invalid.xml");
+    fs::write(&xml, b"<ltfsincrementalindex/>").unwrap();
+    let mut batch = vec![
+        init(),
+        call(
+            1,
+            "index_volume",
+            json!({"source":root, "destination":outside}),
+        ),
+        call(
+            2,
+            "copy_files",
+            json!({"source":temp.path(), "destination":root.join("copy")}),
+        ),
+        call(
+            3,
+            "inspect_ltfs_index",
+            json!({"index_file":temp.path().join("file.xml")}),
+        ),
+        call(4, "inspect_ltfs_index", json!({"index_file":xml})),
+        call(
+            5,
+            "index_volume",
+            json!({"source":root, "destination":outside, "format":true}),
+        ),
+    ];
+    #[cfg(unix)]
+    {
+        let link = root.join("link.xml");
+        std::os::unix::fs::symlink(&xml, &link).unwrap();
+        batch.push(call(6, "inspect_ltfs_index", json!({"index_file": link})));
+    }
+    batch.push(call(7, "inspect_ltfs_index", json!({"index_file":root})));
+    batch.push(call(
+        8,
+        "search_catalog",
+        json!({"catalog":temp.path(),"query":"","page":1}),
+    ));
+    batch.push(call(
+        9,
+        "search_catalog",
+        json!({"catalog":root,"query":"","page":0}),
+    ));
+    let responses = messages(&root, &batch);
+    assert_eq!(responses.len(), batch.len());
+    for r in &responses[1..] {
+        assert_eq!(r["result"]["isError"], true, "{r}");
+    }
+    for (i, reason) in [
+        "write root",
+        "read root",
+        "read root",
+        "Incremental",
+        "Expected exactly",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            responses[i + 1]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(reason)
+        );
+    }
+    assert!(!outside.exists() && !root.join("copy").exists());
 }
 
 #[test]

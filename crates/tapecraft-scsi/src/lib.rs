@@ -1,8 +1,11 @@
-//! Read-only local inventory. Discovery only consults OS metadata. It never opens a
-//! tape device, checks a loaded cartridge, or submits SCSI commands.
+//! Discovery consults OS metadata only. Cartridge queries and explicit physical
+//! transfers are separate operations and never part of inventory.
 
 use serde::{Deserialize, Serialize};
 pub mod adapters;
+pub mod media;
+#[cfg(target_os = "macos")]
+pub mod transport;
 
 #[cfg(any(target_os = "linux", all(test, not(windows))))]
 mod linux;
@@ -14,7 +17,7 @@ mod windows;
 /// An inventory entry. Multipath devices may appear more than once.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Drive {
-    /// Local inventory ID. It can change on reconnect or rescan. Never use for writes.
+    /// Transient local drive selector. It cannot identify or authorize a cartridge.
     pub id: String,
     pub vendor: String,
     pub model: String,

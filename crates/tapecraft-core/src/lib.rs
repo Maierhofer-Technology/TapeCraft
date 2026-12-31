@@ -1,11 +1,13 @@
 //! One operation catalog for the desktop, JSON CLI and MCP transports.
 mod paths;
 mod setup;
+mod tape;
 pub use paths::Access;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 pub use setup::SUPPORT;
 use tapecraft_archive as archive;
+pub use tapecraft_ltfs::validate_volume;
 use tapecraft_scsi as scsi;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -13,6 +15,17 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Field {
     Source,
+    IndexFile,
+    DriveId,
+    VolumeId,
+    VolumeName,
+    VolumeUuid,
+    Reference,
+    Catalog,
+    Query,
+    Page,
+    Compression,
+    Confirmation,
     Archive,
     Destination,
     Drive,
@@ -24,6 +37,17 @@ impl Field {
     pub fn key(self) -> &'static str {
         match self {
             Self::Source => "source",
+            Self::IndexFile => "index_file",
+            Self::DriveId => "drive_id",
+            Self::VolumeId => "volume_id",
+            Self::VolumeName => "volume_name",
+            Self::VolumeUuid => "volume_uuid",
+            Self::Reference => "reference",
+            Self::Catalog => "catalog",
+            Self::Query => "query",
+            Self::Page => "page",
+            Self::Compression => "compression",
+            Self::Confirmation => "confirmation",
             Self::Archive => "archive",
             Self::Destination => "destination",
             Self::Drive => "drive",
@@ -36,9 +60,34 @@ impl Field {
         match self {
             Self::Drive => json!({"type":"integer","minimum":5,"maximum":10}),
             Self::Medium => json!({"type":"string","enum":["5","6","7","8","9","10","M8"]}),
+            Self::DriveId => {
+                json!({"type":"string","minLength":1,"description":"Exact current drive ID from discover_drives."})
+            }
+            Self::Compression => json!({"type":"string","enum":["off","hardware"],"default":"off"}),
+            Self::VolumeId => {
+                json!({"type":"string","pattern":"^[A-Z0-9]{6}$","description":"VOL1 serial. Match the first six barcode characters, excluding L8. CLN is reserved."})
+            }
+            Self::VolumeName => {
+                json!({"type":"string","minLength":1,"maxLength":64,"description":"Portable LTFS volume name, NFC, at most 64 UTF-8 bytes."})
+            }
+            Self::Catalog => {
+                json!({"type":"string","description":"Existing absolute catalog folder. Optional on tape operations. Leave empty to skip caching."})
+            }
+            Self::VolumeUuid => {
+                json!({"type":"string","minLength":36,"maxLength":36,"description":"Full LTFS UUID as displayed in the tape catalog."})
+            }
+            Self::Reference => {
+                json!({"type":"string","minLength":1,"description":"Absolute path of a local .tapecraft catalog reference."})
+            }
+            Self::Query => {
+                json!({"type":"string","description":"Search path, VOLSER, barcode, name or UUID. Empty lists tapes."})
+            }
+            Self::Page => json!({"type":"integer","minimum":1,"maximum":u32::MAX}),
+            Self::Confirmation => json!({"type":"string","const":"WRITE BLANK LTO-8"}),
             _ => json!({"type":"string","minLength":1,"description":match self {
                 Self::Destination => "New absolute directory path. Its parent must already exist.",
                 Self::Archive => "Absolute path of a TapeCraft archive folder.",
+                Self::IndexFile => "Absolute path of an exported LTFS Full Index XML file.",
                 Self::Version => "Exact release version returned by check_update.",
                 _ => "Absolute path of an existing source folder.",
             }}),
@@ -56,7 +105,11 @@ pub struct Spec {
 
 impl Spec {
     pub fn writes(&self) -> bool {
-        self.fields.contains(&Field::Destination) || self.action == Action::InstallUpdate
+        self.fields.contains(&Field::Destination)
+            || matches!(
+                self.action,
+                Action::InstallUpdate | Action::WriteTape | Action::IndexTape
+            )
     }
     pub fn tool(&self) -> Value {
         let properties: serde_json::Map<_, _> = self
@@ -64,12 +117,19 @@ impl Spec {
             .iter()
             .map(|field| (field.key().into(), field.schema()))
             .collect();
-        let required: Vec<_> = self.fields.iter().map(|f| f.key()).collect();
+        let required: Vec<_> = self
+            .fields
+            .iter()
+            .filter(|&&f| {
+                f != Field::Catalog || !matches!(self.action, IndexTape | ReadTape | WriteTape)
+            })
+            .map(|f| f.key())
+            .collect();
         json!({"name":self.name, "title":self.label, "description":self.help,
         "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
         "annotations":{
             "readOnlyHint":!self.writes(),
-            "destructiveHint":self.action == Action::InstallUpdate,
+            "destructiveHint":matches!(self.action, Action::InstallUpdate | Action::WriteTape),
             "openWorldHint":matches!(self.action, Action::CheckUpdate | Action::InstallUpdate)
         }})
     }
@@ -78,7 +138,17 @@ impl Spec {
 pub enum Action {
     Discover,
     Diagnose,
+    ReadCartridge,
+    IndexTape,
+    SearchCatalog,
+    ExportCatalog,
+    RestoreItem,
+    WriteTape,
+    ReadTape,
     Compatibility,
+    IndexVolume,
+    InspectLtfs,
+    CopyFiles,
     Create,
     Inspect,
     Verify,
@@ -105,31 +175,109 @@ pub const COMMANDS: &[Spec] = &[
         fields: &[],
     },
     Spec {
+        action: ReadCartridge,
+        name: "read_cartridge",
+        label: "Check media",
+        help: "Query the selected drive for cartridge status and show generation compatibility. Status counters cannot prove a blank tape.",
+        fields: &[DriveId],
+    },
+    Spec {
         action: Compatibility,
         name: "check_media",
-        label: "Check media",
+        label: "Check generations",
         help: "Compare an LTO drive and cartridge generation. This does not probe a device.",
         fields: &[Drive, Medium],
+    },
+    Spec {
+        action: IndexTape,
+        name: "index_tape",
+        label: "Index tape",
+        help: "Read a TapeCraft LTFS index from an LTO-8 drive on macOS. Moves the tape. File contents are not verified.",
+        fields: &[DriveId, Catalog],
+    },
+    Spec {
+        action: SearchCatalog,
+        name: "search_catalog",
+        label: "Search catalog",
+        help: "List tapes or search cached LTFS names and paths offline. 50 results per page. No tape access.",
+        fields: &[Catalog, Query, Page],
+    },
+    Spec {
+        action: ExportCatalog,
+        name: "export_catalog",
+        label: "Export catalog",
+        help: "Create a searchable tree of .tapecraft references in a new local folder. File names are visible. No tape access.",
+        fields: &[Catalog, VolumeUuid, Destination],
+    },
+    Spec {
+        action: RestoreItem,
+        name: "restore_item",
+        label: "Restore item",
+        help: "Check the tape UUID and restore a file or folder recursively to a new directory. Streams the full tape on macOS and checks SHA-256.",
+        fields: &[DriveId, Reference, Destination],
+    },
+    Spec {
+        action: WriteTape,
+        name: "write_tape",
+        label: "Write tape",
+        help: "Format a blank LTO-8 data cartridge and write one LTFS generation on macOS. This changes the tape irreversibly. No encryption or appending.",
+        fields: &[
+            DriveId,
+            Source,
+            VolumeId,
+            VolumeName,
+            Compression,
+            Catalog,
+            Confirmation,
+        ],
+    },
+    Spec {
+        action: ReadTape,
+        name: "read_tape",
+        label: "Read tape",
+        help: "Restore the initial TapeCraft LTFS generation from LTO-8 on macOS into a new local folder and verify SHA-256. Moves the tape.",
+        fields: &[DriveId, Destination, Catalog],
+    },
+    Spec {
+        action: IndexVolume,
+        name: "index_volume",
+        label: "Index volume",
+        help: "List files and sizes without reading payloads. Save catalog.json to a new folder. Choose a separate disk yourself. TapeCraft cannot identify tape mounts.",
+        fields: &[Source, Destination],
+    },
+    Spec {
+        action: InspectLtfs,
+        name: "inspect_ltfs_index",
+        label: "Read LTFS index",
+        help: "Preview an exported LTFS Full Index XML (2.5.0). The index describes one generation. No files are extracted or verified.",
+        fields: &[IndexFile],
+    },
+    Spec {
+        action: CopyFiles,
+        name: "copy_files",
+        label: "Copy files",
+        help: "Copy plain files to or from a mounted volume. Reopen the copy and compare SHA-256 hashes. No archive or sidecar is added.",
+        fields: &[Source, Destination],
     },
     Spec {
         action: Create,
         name: "create_archive",
         label: "Create archive",
-        help: "Copy a folder to a new archive directory and verify its contents. Use a disk or a mounted volume.",
+        help: "Create a TapeCraft folder on disk or a mounted volume. Files go in data/ with SHA-256 checksums in manifest.json. Write tape does this automatically.",
         fields: &[Source, Destination],
     },
     Spec {
         action: Inspect,
         name: "inspect_archive",
         label: "Inspect archive",
-        help: "Review a TapeCraft manifest and file sizes without hashing the contents.",
+        help: "Choose the TapeCraft folder containing data/ and manifest.json. Inspect checks paths and sizes without reading file contents.",
         fields: &[Archive],
     },
     Spec {
         action: Verify,
         name: "verify_archive",
         label: "Verify archive",
-        help: "Read the archive files and compare their SHA-256 checksums with the manifest.",
+        help: "Read all files in the TapeCraft folder’s data/ directory and compare their SHA-256 checksums with manifest.json.",
         fields: &[Archive],
     },
     Spec {
@@ -163,6 +311,17 @@ pub fn tools() -> Vec<Value> {
 #[serde(deny_unknown_fields)]
 struct Arguments {
     source: Option<String>,
+    index_file: Option<String>,
+    drive_id: Option<String>,
+    volume_id: Option<String>,
+    volume_name: Option<String>,
+    volume_uuid: Option<String>,
+    reference: Option<String>,
+    catalog: Option<String>,
+    query: Option<String>,
+    page: Option<u32>,
+    compression: Option<String>,
+    confirmation: Option<String>,
     archive: Option<String>,
     destination: Option<String>,
     drive: Option<u8>,
@@ -194,12 +353,21 @@ fn files(manifest: archive::Manifest, text: &str, evidence: &'static str) -> Out
     )
 }
 
+pub fn reference_info(path: &str) -> Result<Value, String> {
+    Ok(json!(Access::local().reference(path)?))
+}
+
 pub fn execute(name: &str, args: Value, access: &Access) -> Result<Outcome, String> {
     let spec = COMMANDS
         .iter()
         .find(|spec| spec.name == name)
         .ok_or("Unknown TapeCraft command")?;
-    let object = args.as_object().ok_or("Arguments must be an object")?;
+    access.check_action(spec.action)?;
+    let mut args = args;
+    let object = args.as_object_mut().ok_or("Arguments must be an object")?;
+    if matches!(spec.action, IndexTape | ReadTape | WriteTape) {
+        object.entry("catalog").or_insert(json!(""));
+    }
     if object.len() != spec.fields.len() || spec.fields.iter().any(|f| args[f.key()].is_null()) {
         if spec.fields.is_empty() {
             return Err("This command takes no arguments".into());
@@ -215,21 +383,58 @@ pub fn execute(name: &str, args: Value, access: &Access) -> Result<Outcome, Stri
     }
     let input: Arguments = serde_json::from_value(args).map_err(|e| e.to_string())?;
     let destination = || access.destination(input.destination.as_deref().unwrap_or_default());
+    let source = || access.input(input.source.as_deref().unwrap_or_default());
     let archive_path = || access.input(input.archive.as_deref().unwrap_or_default());
     Ok(match spec.action {
         Discover => {
             let drives = scsi::discover()?;
             report(
-                if drives.is_empty() {
-                    "No tape drives reported".to_owned()
-                } else {
-                    format!("{} tape device(s) reported", drives.len())
+                match drives.len() {
+                    0 => "No tape drives reported".to_owned(),
+                    1 => "1 tape drive detected".to_owned(),
+                    count => format!("{count} tape drives detected"),
                 },
                 "os_inventory",
                 json!({"drives":drives,"physical_io":false}),
             )
         }
         Diagnose => setup::diagnose(),
+        SearchCatalog => {
+            let root = access.input(input.catalog.as_deref().ok_or("Choose a catalog folder.")?)?;
+            let page = input.page.ok_or("Choose a page.")?;
+            let mut result = tapecraft_catalog::search(
+                &root,
+                input.query.as_deref().ok_or("Specify a query.")?,
+                page,
+            )?;
+            result["physical_io"] = json!(false);
+            result["page"] = json!(page);
+            report(
+                format!(
+                    "{} matches · {} tapes · page {page}",
+                    result["match_count"], result["tape_count"]
+                ),
+                "tape_catalog",
+                result,
+            )
+        }
+        ExportCatalog => {
+            let root = access.input(input.catalog.as_deref().ok_or("Choose a catalog folder.")?)?;
+            let uuid = input.volume_uuid.as_deref().ok_or("Choose an LTFS UUID.")?;
+            if uuid.len() != 36 {
+                return Err("Use the full LTFS UUID.".into());
+            }
+            let mut result = tapecraft_catalog::export(&root, uuid, &destination()?)?;
+            result["physical_io"] = json!(false);
+            report(
+                format!("Exported {} local references", result["reference_count"]),
+                "catalog_export",
+                result,
+            )
+        }
+        ReadCartridge | IndexTape | WriteTape | ReadTape | RestoreItem => {
+            return tape::run(spec.action, input, access);
+        }
         Compatibility => {
             let drive = input.drive.ok_or("Choose a drive generation")?;
             let label = input.medium.ok_or("Choose a cartridge")?;
@@ -257,11 +462,41 @@ pub fn execute(name: &str, args: Value, access: &Access) -> Result<Outcome, Stri
                 json!({"drive":drive,"medium":label,"read":read,"write":write}),
             )
         }
+        IndexVolume => {
+            let catalog = archive::index_volume(&source()?, &destination()?)?;
+            let count = catalog.files.len();
+            let dirs = catalog.directories.len();
+            let preview = &catalog.files[..count.min(50)];
+            report(
+                format!(
+                    "Saved catalog.json · {count} files · {dirs} folders · {} bytes",
+                    catalog.total_bytes
+                ),
+                "filesystem_catalog",
+                json!({"file_count": count, "directory_count": dirs, "total_bytes": catalog.total_bytes,
+                    "preview": preview, "truncated": count > preview.len(), "catalog": "catalog.json",
+                    "payload_read": false}),
+            )
+        }
+        InspectLtfs => {
+            let xml = access.index_xml(input.index_file.as_deref().unwrap_or_default())?;
+            let index = tapecraft_ltfs::inspect(&xml)?;
+            report(
+                format!(
+                    "LTFS {} · generation {} · {} files · {} bytes",
+                    index.version, index.generation, index.file_count, index.total_bytes
+                ),
+                "ltfs_index_xml",
+                json!(index),
+            )
+        }
+        CopyFiles => files(
+            archive::copy_files(&source()?, &destination()?)?,
+            "Copied and checked · filesystem readback",
+            "filesystem_copy",
+        ),
         Create => files(
-            archive::create(
-                &access.input(input.source.as_deref().unwrap_or_default())?,
-                &destination()?,
-            )?,
+            archive::create(&source()?, &destination()?)?,
             "Created and verified",
             "filesystem",
         ),

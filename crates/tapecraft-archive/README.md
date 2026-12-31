@@ -1,6 +1,6 @@
 # TapeCraft directory archive v1
 
-This crate copies one directory into an ordinary folder that can be moved between filesystems. It also works with a volume that another program has already mounted, subject to that filesystem's capabilities. It has no tape driver, LTFS formatter or Veeam decoder.
+This crate copies one directory into an ordinary folder that can be moved between filesystems. It also handles mounted folders and streams archive contents through record callbacks. Device access and LTFS layout belong to separate crates. There is no Veeam decoder.
 
 ## On-disk layout
 
@@ -35,3 +35,17 @@ For example, `data/z` containing the three bytes `abc` and an empty `data/photos
 `create` hashes files while copying, writes the manifest last, then reopens the archive for `verify`. This checks bytes returned by the filesystem and may read cached data. For a physical media check, remount independently and run `verify` again. `inspect` checks the manifest, paths and lengths without reading payload bytes. `verify` also hashes all payloads. `restore` checks the digests while copying into the destination.
 
 SHA-256 detects changes relative to the manifest. Anyone who can replace both the files and the manifest can produce a matching archive. Retain an independently trusted manifest if authenticity matters. The archive is unencrypted.
+
+## Mounted folders
+
+`index_volume` writes `catalog.json` in a new directory. It records `total_bytes`, `directories` and `files` with paths and sizes. It reads no file contents. A name can be listed even when the portable copy rules would reject it. Choose a separate disk for this snapshot. Only the mounting software manages the on-tape index.
+
+`copy_files` copies a plain tree and compares SHA-256 after reopening the destination through the filesystem. It adds no manifest. Both operations accept ordinary folders, including volumes mounted by another application.
+
+## Initial TapeCraft LTFS layout
+
+The [macOS test workflow](../../docs/RECOVERY.md) places the same `manifest.json` and `data/` tree on one fresh LTO-8 RW test cartridge. **Formatting is irreversible.** The writer hashes sources before opening a write session and checks them again while streaming. Keep the source unchanged. An interrupted write can leave unusable media.
+
+The [LTFS crate](../tapecraft-ltfs/src/layout.rs) describes a single generation with a Full Index in each partition. Payloads use 512 KiB blocks with a short final record as needed. The 10 TB decimal limit includes metadata before compression. The layout allows at most 50,000 entries including `data/` and `manifest.json`. The manifest and both XML indexes have a 64 MiB limit per file. Paths must use portable NFC names and fit in 60 components and 4,096 UTF-8 bytes including the `data/` prefix. Each component is limited to 255 bytes.
+
+Direct restore checks the initial layout, manifest, file hashes and trailing data-partition index. It restores the source tree to a new directory. An index preview alone does not verify payloads. See [automation](../../docs/AUTOMATION.md) for the separate exported XML preview and direct access restrictions.

@@ -8,7 +8,7 @@
 6. Install the verified bundle under Applications only if authorized. Exit prior instances first. For an update move the previous app aside for rollback. Recheck signing and run the installed CLI and MCP. To revert, quit, restore the previous bundle and check its version. Archives stay in the operator's chosen folders.
 7. Update the handoff. Keep the prior archive reader and compatibility record when changing file formats. Remove isolated build output after verification. Never remove an operator's data, shared caches or an active build.
 
-The initial binary distribution is for Apple silicon. Windows and Linux source builds and tests use the same Rust lockfile. No other OS installer is part of this preview.
+The binary distribution is for Apple silicon. Windows and Linux source builds and tests use the same Rust lockfile. No other OS installer is part of this release.
 
 ## Built-in updater
 
@@ -19,5 +19,5 @@ On Apple silicon the operator approves a specific newer version locally. The ins
 With a freshly produced package, exercise the actual ZIP extractor, identity checks and code signature validation without replacing the running application.
 
 ```sh
-TC_TEST_ZIP="$PWD/dist/TapeCraft-0.1.1-macos-arm64.zip" cargo test --locked -p tapecraft-update packaged_app_validation -- --ignored
+TC_TEST_ZIP="$PWD/dist/TapeCraft-0.1.3-macos-arm64.zip" cargo test --locked -p tapecraft-update packaged_app_validation -- --ignored
 ```

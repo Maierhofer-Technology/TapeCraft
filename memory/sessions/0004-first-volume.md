@@ -1,0 +1,11 @@
+# 0004 · Initial LTFS generation and offline catalog
+
+The 0.1.2 preview adds one explicit macOS LTO-8 path and an offline catalog. The [command contract](../../docs/AUTOMATION.md) covers the desktop, CLI and MCP. Inventory suppresses duplicate IOKit ancestors and clients while retaining independent drives with identical model strings. Media queries never imply authorization to format.
+
+On 2026-12-31 one Mac and one expendable LTO-8 RW volume passed uncompressed initial formatting, writing, immediate readback, unload and write-protected reload. A separate restore matched the original SHA-256 list and empty folders. A separately authorized 8 GiB lab transfer on that same test cartridge passed readback. The lab replacement procedure is outside the product. Only initial writes to new, blank media are exposed. Independent LTFS interchange, compression with live data, full capacity and other physical platforms remain open.
+
+Synthetic checks cover the full command catalog, repeated IDs and label conflicts, malformed XML, rejected media, transfer interruption, manifest damage, short records, missing filemarks, both indexes, path boundaries and rollback. Review led to explicit warnings after a possible partial write, bounded manifest decoding shared with the catalog, and a second file hash pass before committing a restore. Device-free C checks run on the Mac CI job. See [source register](../../docs/SOURCES.md) and [catalog format](../../crates/tapecraft-catalog/README.md).
+
+The Finder workflow exports data-only references. Review found a race between selection preview and a subsequent document read. The desktop now binds the approved selection to the command. The core reads the reference once per command and passes that value to the tape session. Check both launch and an already open app. Offline tests compare exports across CLI and MCP and reject references outside the read root. Desktop checks include closing a background tab while keeping the active form and protecting running jobs.
+
+Keep operator evidence and test binaries private. Before wider use, compare the write-protected volume in a different LTFS reader. Do not mount and open the same drive concurrently. Restore requires no local catalog. No Veeam recovery is implemented.

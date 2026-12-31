@@ -149,7 +149,7 @@ impl Tab {
                     tile_width,
                     Action::Create,
                     "Create archive",
-                    "Back up a folder",
+                    "Create a verified folder copy",
                 ) {
                     self.select(Action::Create);
                 }
@@ -158,21 +158,34 @@ impl Tab {
                     tile_width,
                     Action::Inspect,
                     "Open archive",
-                    "Inspect stored files",
+                    "Inspect a TapeCraft folder",
                 ) {
                     self.open_archive(ui.ctx());
                 }
             });
         });
         ui.add_space(20.);
-        ui.horizontal_wrapped(|ui| {
+        let compact = ui.available_width() < 370.;
+        if compact {
             ui.label(RichText::new("LTO drives").size(19.));
+        }
+        ui.horizontal_wrapped(|ui| {
+            if !compact {
+                ui.label(RichText::new("LTO drives").size(19.));
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add_enabled(self.job.is_none(), Button::new("Check media…"))
                     .clicked()
                 {
-                    self.select(Action::Compatibility);
+                    self.select(Action::ReadCartridge);
+                }
+                if ui
+                    .add_enabled(self.job.is_none(), Button::new("Search catalog…"))
+                    .on_hover_text("Find saved tapes and files offline")
+                    .clicked()
+                {
+                    self.select(Action::SearchCatalog);
                 }
             });
         });
@@ -227,52 +240,107 @@ impl Tab {
                 });
             });
         } else {
-            for i in 0..self.drives().len() {
-                let drive = &self.drives()[i];
-                let text = format!(
-                    "{} {}   ·   {}",
-                    drive["vendor"].as_str().unwrap_or_default(),
-                    drive["model"].as_str().unwrap_or_default(),
-                    drive["id"].as_str().unwrap_or_default()
+            self.drive_choices(ui);
+            if let Some(i) = self.selected {
+                ui.label(
+                    self.drives()[i]["generation"]
+                        .as_u64()
+                        .map(|g| format!("Model suggests LTO-{g}."))
+                        .unwrap_or_else(|| "Drive generation unknown.".into()),
                 );
-                let generation = drive["generation"]
-                    .as_u64()
-                    .filter(|v| (5..=10).contains(v));
-                if ui
-                    .add_sized(
-                        [ui.available_width(), 42.],
-                        Button::selectable(self.selected == Some(i), text),
-                    )
-                    .clicked()
-                {
-                    self.selected = Some(i);
-                    if let Some(g) = generation {
-                        self.form.drive = g as usize - 5;
-                    }
-                }
-                if self.selected == Some(i) {
-                    ui.label(
-                        generation
-                            .map(|g| {
-                                format!("Model suggests LTO-{g}. Check media uses this generation.")
-                            })
-                            .unwrap_or_else(|| {
-                                "Generation unknown. Select it manually in Check media.".into()
-                            }),
-                    );
-                }
             }
         }
         ui.add_space(5.);
         ui.label(caption(
             ui,
-            "Read-only inventory   ·   Direct tape access is unavailable in this version.",
+            "Drive discovery reads the system inventory. Use Check media to request cartridge status.",
         ));
         if self.drives().is_empty() && self.job.is_none() {
             ui.add_space(12.);
             self.adapter_card(ui);
         }
     }
+}
+
+// Reserve the leading close target even when hidden, so hovering never
+// shifts the title. Its hit area is separate from the tab selection.
+fn session_tab(ui: &mut Ui, label: &str, active: bool, closable: bool) -> (bool, bool) {
+    let title = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(13.), TEXT);
+    let inset = if closable { 26. } else { 6. };
+    let (id, rect) = ui.allocate_space(vec2(title.size().x.min(170.) + inset + 16., 28.));
+    let mut body = rect;
+    let close = closable.then(|| {
+        body.min.x += inset;
+        let target = Rect::from_min_max(rect.min, body.left_bottom());
+        let response = ui.interact(target, id.with("close"), Sense::click());
+        response.widget_info(|| {
+            WidgetInfo::labeled(
+                WidgetType::Button,
+                ui.is_enabled(),
+                format!("Close tab · {label}"),
+            )
+        });
+        response
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text("Close tab")
+    });
+    let select = ui.interact(body, id, Sense::click());
+    select.widget_info(|| {
+        WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), active, label)
+    });
+    let hovered = select.hovered()
+        || select.has_focus()
+        || close.as_ref().is_some_and(|r| r.hovered() || r.has_focus());
+    let p = ui.painter();
+    p.rect_filled(
+        rect,
+        6,
+        if active {
+            TAB
+        } else if hovered {
+            Color32::from_rgb(44, 48, 57)
+        } else {
+            CHROME
+        },
+    );
+    p.with_clip_rect(body).galley(
+        body.left_center() + vec2(5., -title.size().y / 2.),
+        title,
+        TEXT,
+    );
+    if active {
+        p.hline(
+            rect.shrink(5.).x_range(),
+            rect.bottom() - 1.,
+            Stroke::new(2., ORCHID),
+        );
+    }
+    if let Some(r) = &close
+        && (active || hovered)
+    {
+        let center = r.rect.center() + vec2(2., 0.);
+        if r.hovered() || r.has_focus() {
+            p.rect_filled(
+                Rect::from_center_size(center, Vec2::splat(18.)),
+                4,
+                Color32::from_white_alpha(36),
+            );
+        }
+        p.text(
+            center,
+            Align2::CENTER_CENTER,
+            "×",
+            FontId::proportional(16.),
+            TEXT,
+        );
+    }
+    let selected = select
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(label)
+        .clicked();
+    (selected, close.is_some_and(|r| r.clicked()))
 }
 
 impl Desktop {
@@ -283,10 +351,19 @@ impl Desktop {
             self.tabs[self.current].start(ctx);
         }
     }
-    fn close_tab(&mut self) {
-        if self.tabs.len() > 1 && self.tabs[self.current].job.is_none() {
-            self.tabs.remove(self.current);
-            self.current = self.current.min(self.tabs.len() - 1);
+    fn can_close_tab(&self, index: usize) -> bool {
+        self.tabs.len() > 1
+            && self
+                .tabs
+                .get(index)
+                .is_some_and(|t| t.job.is_none() && t.setup_job.is_none())
+    }
+    fn close_tab(&mut self, index: usize) {
+        if self.can_close_tab(index) {
+            self.tabs.remove(index);
+            if index < self.current || self.current == self.tabs.len() {
+                self.current -= 1;
+            }
         }
     }
     pub(super) fn keys(&mut self, ctx: &Context) {
@@ -298,7 +375,7 @@ impl Desktop {
             self.new_tab(ctx);
         }
         if key(Key::W) {
-            self.close_tab();
+            self.close_tab(self.current);
         }
         if key(Key::O) {
             self.tabs[self.current].open_archive(ctx);
@@ -310,14 +387,11 @@ impl Desktop {
             self.new_tab(ui.ctx());
         }
         if ui
-            .add_enabled(
-                self.tabs.len() > 1 && self.tabs[self.current].job.is_none(),
-                Button::new("Close tab"),
-            )
+            .add_enabled(self.can_close_tab(self.current), Button::new("Close tab"))
             .clicked()
         {
             ui.close();
-            self.close_tab();
+            self.close_tab(self.current);
         }
         if self.tabs.len() > 1 {
             ui.menu_button("Switch tab", |ui| {
@@ -404,16 +478,7 @@ impl Desktop {
                 {
                     self.new_tab(ui.ctx());
                 }
-                if ui
-                    .add_enabled(
-                        self.tabs.len() > 1 && self.tabs[self.current].job.is_none(),
-                        Button::new(RichText::new("×").color(TEXT)).fill(TAB),
-                    )
-                    .on_hover_text("Close tab (⌘W / Ctrl+W)")
-                    .clicked()
-                {
-                    self.close_tab();
-                }
+                let mut close = None;
                 ui.allocate_ui_with_layout(
                     vec2((ui.available_width() - right).max(56.), 28.),
                     Layout::left_to_right(Align::Center),
@@ -424,24 +489,21 @@ impl Desktop {
                             .show(ui, |ui| {
                                 for (i, tab) in self.tabs.iter().enumerate() {
                                     let active = i == self.current;
-                                    let r = ui.add(
-                                        Button::new(RichText::new(tab.label()).color(TEXT))
-                                            .fill(if active { TAB } else { CHROME }),
-                                    );
-                                    if r.clicked() {
+                                    let (selected, dismissed) =
+                                        session_tab(ui, tab.label(), active, self.can_close_tab(i));
+                                    if selected {
                                         self.current = i;
                                     }
-                                    if active {
-                                        ui.painter().hline(
-                                            r.rect.x_range(),
-                                            r.rect.bottom(),
-                                            Stroke::new(2., ORCHID),
-                                        );
+                                    if dismissed {
+                                        close = Some(i);
                                     }
                                 }
                             });
                     },
                 );
+                if let Some(index) = close {
+                    self.close_tab(index);
+                }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
@@ -563,26 +625,36 @@ impl Desktop {
                 if self.updates.installing {
                     ui.disable();
                 }
+                let row_height = ((ui.available_height() - 150.) / 16.).clamp(28., 34.);
                 ScrollArea::vertical().show(ui, |ui| {
                     ui.set_width(164.);
-                    ui.add_space(7.);
-                    ui.image((self.logo.id(), vec2(39., 39.)));
-                    ui.label(RichText::new("TapeCraft").size(21.));
-                    ui.add_space(14.);
+                    ui.spacing_mut().item_spacing.y = 3.;
+                    ui.horizontal(|ui| {
+                        ui.image((self.logo.id(), vec2(32., 32.)));
+                        ui.label(RichText::new("TapeCraft").size(20.));
+                    });
+                    ui.add_space(9.);
                     let tab = &mut self.tabs[self.current];
                     ui.add_enabled_ui(tab.job.is_none(), |ui| {
                         for item in COMMANDS {
                             let label = match item.action {
-                                Action::CheckUpdate | Action::InstallUpdate => continue,
+                                Action::CheckUpdate
+                                | Action::InstallUpdate
+                                | Action::Compatibility => continue,
                                 Action::Discover => "Start",
                                 _ => item.label,
                             };
-                            if item.action == Action::Create {
-                                ui.add_space(8.);
-                                ui.separator();
-                                ui.add_space(5.);
+                            if let Some(title) = match item.action {
+                                Action::IndexVolume => Some("Mounted volumes & XML"),
+                                Action::Create => Some("TapeCraft folders"),
+                                _ => None,
+                            } {
+                                ui.add_space(6.);
+                                ui.label(caption(ui, title).strong());
                             }
-                            let selected = tab.active == item.action;
+                            let selected = tab.active == item.action
+                                || (item.action == Action::ReadCartridge
+                                    && tab.active == Action::Compatibility);
                             let button = Button::new(label)
                                 .fill(if selected {
                                     tint(ui)
@@ -590,7 +662,9 @@ impl Desktop {
                                     Color32::TRANSPARENT
                                 })
                                 .corner_radius(6);
-                            let r = ui.add_sized([164., 34.], button).on_hover_text(item.help);
+                            let r = ui
+                                .add_sized([164., row_height], button)
+                                .on_hover_text(item.help);
                             if selected {
                                 ui.painter().rect_filled(
                                     Rect::from_center_size(

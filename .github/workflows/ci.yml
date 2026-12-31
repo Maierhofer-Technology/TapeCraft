@@ -34,6 +34,16 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - name: Check macOS SCSI decoders and media guards without a device
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -e
+          native=crates/tapecraft-scsi/native
+          clang -std=c17 -Wall -Wextra -Werror -DTC_MEDIA_TEST "$native/media.c" -o target/media-check
+          target/media-check
+          clang -std=c17 -Wall -Wextra -Werror -DTC_TRANSPORT_TEST "$native/transport.c" -framework IOKit -framework CoreFoundation -o target/transport-check
+          target/transport-check
       - name: Check media compatibility
         shell: bash
         run: cargo run --locked -- run check_media '{"drive":6,"medium":"5"}'

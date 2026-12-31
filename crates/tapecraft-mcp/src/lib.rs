@@ -36,7 +36,7 @@ fn reply(request: Value, access: &Access, initialized: &mut bool) -> Option<Valu
             *initialized = true;
             json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":false}},
                 "serverInfo":{"name":"tapecraft","version":core::VERSION},
-                "instructions":"Folder operations use the configured local roots. Device inventory only. No raw tape access or Veeam recovery."})
+                "instructions":"Folder operations use the configured local roots. Cartridge checks are explicit. Reading an LTFS tape moves it. Formatting a blank tape requires a drive authorized at server startup and explicit confirmation. No Veeam recovery."})
         }
         "ping" => json!({}),
         _ if !*initialized => return Some(error(id, -32002, "Initialize the server first")),

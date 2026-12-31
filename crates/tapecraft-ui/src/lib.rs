@@ -1,6 +1,9 @@
 //! Native Craft desktop. All product operations dispatch through the core catalog.
 mod archive;
+mod cartridge;
+mod catalog;
 mod chrome;
+mod reference;
 mod settings;
 mod setup;
 mod updates;
@@ -28,6 +31,24 @@ fn caption(ui: &Ui, text: &str) -> RichText {
     RichText::new(text)
         .size(12.)
         .color(ui.visuals().weak_text_color())
+}
+fn edit(ui: &mut Ui, width: f32, editor: TextEdit<'_>) -> Response {
+    let frame = Frame::new()
+        .fill(ui.visuals().text_edit_bg_color())
+        .corner_radius(4)
+        .inner_margin(Margin::symmetric(8, 5));
+    let response = ui.add_sized([width.max(48.), 34.], editor.frame(frame));
+    let stroke = if response.has_focus() {
+        Stroke::new(1.5, ORCHID)
+    } else {
+        Stroke::new(
+            1.,
+            Color32::from_gray(if ui.visuals().dark_mode { 112 } else { 162 }),
+        )
+    };
+    ui.painter()
+        .rect_stroke(response.rect, 4, stroke, StrokeKind::Inside);
+    response
 }
 fn panel(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
@@ -76,6 +97,15 @@ fn configure(ctx: &Context) {
 }
 
 pub fn run() -> Result<(), String> {
+    launch(None)
+}
+
+/// Open an offline reference for review. Only an explicit restore may move tape.
+pub fn run_reference(path: String) -> Result<(), String> {
+    launch(Some(path))
+}
+
+fn launch(reference: Option<String>) -> Result<(), String> {
     let icon = eframe::icon_data::from_png_bytes(ICON).map_err(|e| e.to_string())?;
     let image =
         ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
@@ -115,7 +145,19 @@ pub fn run() -> Result<(), String> {
                     desktop.tabs[0].active = Action::Diagnose;
                 }
             }
-            if desktop.tabs[0].active == Action::Diagnose {
+            if let Some(path) = reference {
+                desktop.tabs[0].open_reference(path);
+                // Never route an external document through start(), which executes
+                // the active action. Only request the usual OS inventory.
+                if desktop.settings.discover_on_start() {
+                    desktop.tabs[0].setup_job = Some(spawn(
+                        ctx,
+                        Action::Discover,
+                        json!({}),
+                        core::Access::local(),
+                    ));
+                }
+            } else if desktop.tabs[0].active == Action::Diagnose {
                 desktop.tabs[0].check_adapters(ctx);
             } else {
                 desktop.startup(ctx);
@@ -183,7 +225,12 @@ impl Tab {
             self.active = action;
             self.outcome = None;
             self.form.destination.clear();
+            self.form.destination_error = None;
             self.form.invalid_path = false;
+            self.form.confirmation.clear();
+            self.form.page_offset = 0;
+            self.form.hardware_compression = false;
+            self.preselect_cartridge_drive();
         }
     }
     fn start(&mut self, ctx: &Context) {
@@ -202,17 +249,26 @@ impl Tab {
             self.inventory = None;
             self.selected = None;
         }
-        self.job = Some(spawn(
-            ctx,
-            self.active,
-            self.form.args(spec(self.active)),
-            core::Access::local(),
-        ));
+        if let Some(args) = self.take_request() {
+            let access = if self.active == Action::RestoreItem {
+                match self.form.reference.access() {
+                    Ok(access) => access,
+                    Err(error) => {
+                        self.outcome = Some(Err(error));
+                        return;
+                    }
+                }
+            } else {
+                core::Access::local()
+            };
+            self.job = Some(spawn(ctx, self.active, args, access));
+        }
     }
     fn poll(&mut self, ctx: &Context) {
         if let Some(result) = poll(&mut self.setup_job, ctx) {
             self.selected = None;
             self.inventory = Some(result);
+            self.preselect_cartridge_drive();
         }
         if let Some(out) = poll(&mut self.job, ctx) {
             if self.active == Action::Discover {
@@ -254,7 +310,15 @@ impl Tab {
             self.home(ui);
             return;
         }
+        if self.active == Action::ReadCartridge {
+            self.cartridge(ui);
+            return;
+        }
         let spec = spec(self.active);
+        let direct = matches!(
+            self.active,
+            Action::ReadTape | Action::IndexTape | Action::WriteTape | Action::RestoreItem
+        );
         ui.label(RichText::new(spec.label).size(28.));
         ui.add_space(10.);
         card(ui).show(ui, |ui| {
@@ -262,10 +326,22 @@ impl Tab {
             ui.label(spec.help);
             ui.add_space(6.);
             ui.add_enabled_ui(self.job.is_none(), |ui| {
+                if direct {
+                    if !cfg!(target_os = "macos") {
+                        ui.strong("Direct LTFS access is available only on macOS.");
+                        if self.active != Action::RestoreItem {
+                            ui.disable();
+                        }
+                    }
+                    ui.add_enabled_ui(cfg!(target_os = "macos"), |ui| self.tape_picker(ui));
+                    ui.separator();
+                }
                 if self.form.draw(ui, spec) {
                     self.outcome = None;
                 }
-                if spec.writes() {
+                if self.active == Action::ExportCatalog {
+                    ui.label(caption(ui, "The new folder contains offline references. File names and paths are visible. Keep it separate from your backup."));
+                } else if spec.writes() && !direct {
                     ui.label(caption(
                         ui,
                         "Use a new folder. Files are stored without encryption.",
@@ -276,17 +352,22 @@ impl Tab {
                     .fill(PLUM)
                     .min_size(vec2(145., 34.))
                     .corner_radius(6);
-                if ui.add(button).clicked() {
+                if ui.add_enabled(self.can_submit(), button).clicked() {
+                    self.form.page_offset = 0;
                     self.start(ui.ctx());
                 }
             });
         });
         ui.add_space(8.);
+        let mut navigation = None;
         if let Some(out) = &self.outcome {
             card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 match out {
-                    Ok(out) => archive::activity(ui, out),
+                    Ok(out) if self.active == Action::SearchCatalog => {
+                        navigation = catalog::results(ui, out, &self.form);
+                    }
+                    Ok(out) => archive::activity(ui, out, self.active),
                     Err(e) => {
                         ui.colored_label(ui.visuals().error_fg_color, e);
                     }
@@ -295,7 +376,37 @@ impl Tab {
         } else if self.job.is_some() {
             ui.spinner();
         }
-        ui.label(caption(ui,if self.active==Action::Compatibility{"Generation compatibility cannot confirm the driver, tape format or write protection."}else{"Choose a local folder or a volume already mounted by an LTFS utility. Veeam tapes and raw devices are unsupported."}));
+        match navigation {
+            Some(catalog::Navigation::Page(offset)) => {
+                self.form.page_offset = offset;
+                self.start(ui.ctx());
+            }
+            Some(catalog::Navigation::Export(uuid)) => {
+                self.select(Action::ExportCatalog);
+                self.form.volume_uuid = uuid;
+            }
+            None => (),
+        }
+        ui.label(caption(ui, match self.active {
+            Action::Compatibility => "Generation compatibility cannot confirm the driver, tape format or write protection.",
+            Action::WriteTape => "First LTFS session only. Keep the originals and verify the data after unloading and reloading the tape.",
+            Action::ReadTape => "Restore the first TapeCraft LTFS session to a new folder. Use a write-protected cartridge.",
+            Action::IndexTape => "Read the first TapeCraft LTFS session. An index does not verify file contents.",
+            Action::SearchCatalog => "Offline search uses saved entries. Match the volume UUID if two tapes share a VOLSER.",
+            Action::ExportCatalog => "Double-click a .tapecraft file in Finder to review it. Open Restore this folder.tapecraft to select a folder and all its contents.",
+            Action::RestoreItem => "Use a write-protected TapeCraft LTO-8 cartridge. Confirm the tape and destination before restoring.",
+            Action::IndexVolume => "For recovery, mount the source read-only. Never save the catalog on the tape.",
+            Action::InspectLtfs => "Full Index only. Incremental indexes require their preceding generations.",
+            Action::CopyFiles => "Use a mounted folder. A filesystem read can be cached. Verify again after remounting.",
+            _ => "Choose a local folder or a volume already mounted by an LTFS utility. Veeam tapes and raw devices are unsupported.",
+        }));
+        if self.active == Action::Compatibility
+            && ui
+                .add_enabled(self.job.is_none(), Button::new("Check media…"))
+                .clicked()
+        {
+            self.select(Action::ReadCartridge);
+        }
     }
 }
 
@@ -335,6 +446,11 @@ impl Desktop {
             self.keys(&ctx);
         }
         self.chrome(ui);
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            if i != self.current {
+                tab.form.confirmation.clear();
+            }
+        }
         let locked = self.updates.installing;
         if ui.available_width() >= 645. {
             self.sidebar(ui);

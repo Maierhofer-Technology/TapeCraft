@@ -4,22 +4,24 @@ This is the working agreement for AI-led development. A new session should be ab
 
 ## Inputs and ownership
 
-GitHub issues are the backlog. [BOARD.md](../memory/BOARD.md) points to at most three active outcomes. [ROADMAP.md](../ROADMAP.md) describes the sequence of capabilities. Add an immutable handoff to `memory/sessions/` per significant change. Keep durable tradeoffs in numbered [decisions](decisions/0001-workspace.md). When a new decision supersedes one, link both.
+[GitHub issues](https://github.com/Maierhofer-Technology/TapeCraft/issues) are the backlog. Assign the relevant [milestone](https://github.com/Maierhofer-Technology/TapeCraft/milestones) and link the implementing PR to each issue. Close a version milestone only after verifying the published assets. [BOARD.md](../memory/BOARD.md) points to at most three active outcomes. [ROADMAP.md](../ROADMAP.md) describes the sequence of capabilities. Add an immutable handoff to `memory/sessions/` per significant change. Keep durable tradeoffs in numbered [decisions](decisions/0001-workspace.md). When a new decision supersedes one, link both.
 
-The workspace has eight crates. Seven form the application and one contains test fixtures.
+The workspace has ten crates. Nine form the application and one contains test fixtures.
 
 | Component | Owner of behavior | It must not do |
 | --- | --- | --- |
 | tapecraft | Process mode, CLI JSON, exit status, startup authority | Interpret tape data |
-| tapecraft-core | Command IDs, fields, access checks, evidence and dispatch | Draw widgets or listen on a socket |
+| tapecraft-core | Command IDs, fields, access checks, tape session sequencing, evidence and dispatch | Draw widgets or listen on a socket |
 | tapecraft-ui | Native egui shell, preferences, file selection, workers and local update confirmation | Open devices or implement archive policy |
 | tapecraft-mcp | Bounded JSON-RPC messages, lifecycle and tool responses | Accept root changes from tool calls |
-| tapecraft-archive | Portable directory format, path checks, SHA-256, restore and rollback | Infer a physical verification from a filesystem read |
-| tapecraft-scsi | Read-only OS enumeration and LTO generation rules | Turn a model string into permission for I/O |
+| tapecraft-archive | Directory archives, folder catalogs, plain copies, payload records, SHA-256 and rollback | Open a tape device or infer physical verification from a filesystem read |
+| tapecraft-catalog | Validated index snapshots, verified manifest evidence, offline search and conflict reporting | Trust cached paths for extraction, choose a cartridge or issue device commands |
+| tapecraft-ltfs | Full Index XML preview, labels, extents and initial generation layout | Access devices or authorize filesystem writes |
+| tapecraft-scsi | OS inventory, generation rules and macOS helpers for cartridge status and tape transport | Turn a model string into permission for I/O or expose raw commands to clients |
 | tapecraft-update | Stable release lookup, digest verification, macOS staging and replacement | Accept an arbitrary URL or installation path |
 | tapecraft-simulator | Test-only fixture for a temporary directory archive and byte comparison | Ship as a command or access hardware or operator data |
 
-Separate crates for LTFS, catalogs, transport encryption and recovery are warranted when each has an implemented contract and its own fixtures. A fresh clone must not need private submodules. Keep the workspace lockfile, shared package metadata and strict lints. Extract a crate into a second repository only when a second consumer needs an independent release cycle.
+Separate crates for transport encryption and recovery are warranted when each has an implemented contract and its own fixtures. A fresh clone must not need private submodules. Keep the workspace lockfile, shared package metadata and strict lints. Extract a crate into a second repository only when a second consumer needs an independent release cycle.
 
 ## One change through the factory
 
@@ -33,9 +35,11 @@ Separate crates for LTFS, catalogs, transport encryption and recovery are warran
 
 ## Command parity
 
-The desktop, JSON CLI and MCP use the [same nine operations](AUTOMATION.md). Dispatch validates exact parameter names and types. The desktop starts with OS drive discovery enabled and online checks disabled. Its appearance and startup preferences are local. Headless invocations act on explicit arguments.
+The desktop, JSON CLI and MCP use the [same 19 operations](AUTOMATION.md). Dispatch validates exact parameter names and types. The desktop starts with OS drive discovery enabled and online checks disabled. Headless invocations act on explicit arguments. Finder documents open the desktop review screen only. Keep the document handler free of device operations.
 
 The SCSI crate owns platform probes. The core owns status, instructions and approved support destinations. The desktop can open a support site only after a click. A generic PCI controller must be diagnosable without the vendor utility or Thunderbolt. An optional controller query requires an authenticated tool, bounded read-only arguments and a fixture proving the fallback on partial evidence.
+
+Keep drive discovery, cartridge queries and tape movement separate. Never start a cartridge query or tape session from discovery. Require an explicit drive selection and command. Direct writes require confirmation and, for MCP, a matching drive grant at server startup. Exercise denials with synthetic arguments and keep physical trials out of CI.
 
 The update commands share the executor. Only the desktop can authorize `install_update`, after local confirmation of the exact version. Exercise both headless transports offline by checking rejection of extra `check_update` arguments and installation without approval. Use local release fixtures to test version, asset identity, digest and rollback.
 
@@ -43,7 +47,7 @@ A new command requires a stable identifier, effect classification, field types, 
 
 ## Evidence and risk
 
-The executor reports OS inventory, generation compatibility, filesystem checks or release information. Synthetic archive trials run only in tests. A physical claim needs a dated test of the exact host OS, controller, transport, firmware, drive, medium, format, block size, operation and failure paths. Publish only a sanitized summary. Store no live backups, machine IDs, keys or serials. A successful write requires independent readback after unloading and reloading the medium. Never test a writer on a recovery original.
+Distinguish OS inventory, generation compatibility, cartridge status, folder catalogs, filesystem checks, exported XML, on-tape indexes, tape readback and release information. Synthetic trials run only in tests. A physical claim needs a dated test of the exact host OS, controller, transport, firmware, drive, medium, format, block size, operation and failure paths. Publish only a sanitized summary. Store no live backups, machine IDs, keys or serials. The writer opens a separate read session after writing. A verified physical write requires independent readback after unloading and reloading the medium. Never test a writer on a recovery original.
 
 The updater uses system `curl` and the fixed GitHub latest-release endpoint. GitHub supplies both the ZIP and its SHA-256 digest. The package has no independent release signature. In-place replacement is limited to the installed Apple silicon app. Windows and Linux ship as source.
 

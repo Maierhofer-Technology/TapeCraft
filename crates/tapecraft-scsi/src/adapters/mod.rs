@@ -105,7 +105,7 @@ pub(super) fn output(command: &mut std::process::Command) -> Result<Vec<u8>, Str
 }
 
 #[cfg(any(target_os = "macos", windows, test))]
-fn bounded(
+pub(crate) fn bounded(
     command: &mut std::process::Command,
     timeout: std::time::Duration,
     limit: u64,

@@ -13,3 +13,5 @@
 *.pcap*
 *.dmg
 *.app/
+*.tapecraft
+tapecraft-catalog-v1/

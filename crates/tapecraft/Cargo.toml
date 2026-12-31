@@ -17,4 +17,6 @@ tapecraft-core.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+tapecraft-catalog.workspace = true
+tapecraft-ltfs.workspace = true
 tempfile.workspace = true

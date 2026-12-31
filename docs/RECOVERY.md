@@ -1,14 +1,50 @@
 # Recovery on macOS
 
-**TapeCraft cannot restore a Veeam tape, even with the correct password.**
-By default the desktop reads the OS drive inventory at startup. The generation
-table covers LTO-5 through LTO-10 and M8. TapeCraft creates, inspects, verifies
-and restores directory archives (`manifest.json` and `data/`) on disk or on an
-externally mounted LTFS volume. It has no raw tape I/O.
+**TapeCraft cannot restore a Veeam tape, even with the correct password.
+Write-protect recovery originals before loading them. Never initialize or format unknown media.**
 
-## Test a MacBook and SAS drive
+TapeCraft 0.1.3 separates inventory, cartridge status and direct tape
+access. **Refresh drives** reads the OS inventory. **Check media → Read cartridge**
+requests status from the selected drive on macOS without positioning it.
+Recheck after a media change. **Check generations** compares LTO-5 through
+LTO-10 and M8 offline. Windows and Linux support inventory, generation
+comparisons, exported index previews and folder operations.
 
-This is a proposed test setup. The hardware combination has not been validated.
+## Reading a previously written TapeCraft tape
+
+For TapeCraft 0.1.2 and 0.1.3 initial volumes, close other tape software and load the write-protected cartridge. Choose **Index tape**, compare the six-character ID, name and UUID, then use **Read tape** with a new destination. No prior catalog is needed. If you have an exported selection document, use [Restore item](AUTOMATION.md#finder-and-file-manager-references) instead. A selection still requires a sequential full read. Verify against independent digests. Never use **Write tape** for recovery.
+
+## Direct LTFS trial on macOS
+
+**Write tape irreversibly reformats the cartridge.** Only use an authorized,
+expendable, factory-new blank LTO-8 RW cartridge in an LTO-8 drive. If its
+history is unclear, stop. A zero counter, full remaining capacity or missing
+LTFS hint cannot prove blankness. Keep recovery originals away from this trial.
+
+1. Check the [controller and drive](ADAPTERS.md) with the drive empty. Close
+   other tape software and ensure no tape volume is mounted. Confirm the
+   selected drive and physical cartridge before authorizing any write.
+2. Match the six-character volume ID to the physical label. Assign a short descriptive volume name. Choose a separate trusted catalog folder for duplicate ID checks and offline search. Keep the original test files and independent SHA-256 digests on disk.
+   The writer checks for a single partition and end of data at object zero
+   before reformatting. It writes one unencrypted [archive tree](../crates/tapecraft-archive/README.md)
+   with one Full Index per partition. Compression defaults to off in the
+   desktop. Hardware compression is optional. No append or WORM writing.
+3. A separate read session checks the data after writing. TapeCraft leaves
+   the cartridge loaded. A failure can leave a partly formatted or written
+   cartridge. Stop and review the result before attempting further work.
+4. For independent verification, unload the cartridge after the session
+   ends, engage write protection and reload. **Index tape** checks labels
+   and previews the file list. **Read tape** restores to a new local folder.
+   Compare the restored files with the independent digests. Both commands
+   move the tape and require TapeCraft's initial layout.
+
+A disposable uncompressed LTO-8 trial on macOS passed step 4, including a separate SHA-256 check. Interchange with independent LTFS readers remains unverified.
+See the [protocol references](SOURCES.md) and [automation permissions](AUTOMATION.md).
+
+## Separate test with an externally mounted volume
+
+This LTO-6 example requires separate LTFS mounting software. It is independent
+of the LTO-8 trial above. The hardware combination has not been validated.
 
 1. Leave the drive empty. Connect a powered [ATTO ThunderLink SH 3128][atto]
    to a Thunderbolt port with a certified Thunderbolt cable. Its two external
@@ -31,8 +67,7 @@ This is a proposed test setup. The hardware combination has not been validated.
 
 ## Existing Veeam tapes
 
-**Write-protect every original cartridge before loading. Never initialize or
-format an unknown tape.** Keep the complete set together. Veeam writes
+Keep the complete set together. Veeam writes
 [Microsoft Tape Format][mtf]. LTFS cannot mount that format.
 
 The documented fallback is [Veeam Backup & Replication Community Edition][ce]

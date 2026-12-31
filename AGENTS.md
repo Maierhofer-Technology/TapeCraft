@@ -12,4 +12,4 @@ Start with [the board](memory/BOARD.md), [roadmap](ROADMAP.md) and [factory](doc
 
 ## This repository
 
-The eight-crate Cargo workspace is the integration unit. Keep `tapecraft-simulator` test-only. The entry point is `crates/tapecraft`. The catalog is `crates/tapecraft-core/src/lib.rs`. The Apple silicon app includes stdio MCP and leaves PATH unchanged. Windows and Linux use source builds. See [automation](docs/AUTOMATION.md) and [delivery](docs/RELEASE.md).
+The ten-crate Cargo workspace is the integration unit. Keep `tapecraft-simulator` test-only. The entry point is `crates/tapecraft`. The catalog is `crates/tapecraft-core/src/lib.rs`. The Apple silicon app includes stdio MCP and leaves PATH unchanged. Windows and Linux use source builds. See [automation](docs/AUTOMATION.md) and [delivery](docs/RELEASE.md).

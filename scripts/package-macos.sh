@@ -22,6 +22,8 @@ cp memory/BOARD.md "$resources/memory/"
 cp memory/sessions/*.md "$resources/memory/sessions/"
 mkdir -p "$resources/crates/tapecraft-archive" "$resources/.github/workflows"
 cp crates/tapecraft-archive/README.md "$resources/crates/tapecraft-archive/"
+mkdir -p "$resources/crates/tapecraft-catalog"
+cp crates/tapecraft-catalog/README.md "$resources/crates/tapecraft-catalog/"
 cp .github/workflows/ci.yml "$resources/.github/workflows/"
 python3 scripts/notices.py > "$resources/THIRD_PARTY.txt"
 for size in 16 32 128 256 512; do
@@ -40,6 +42,19 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleIconFile</key><string>TapeCraft.icns</string>
 <key>CFBundleIdentifier</key><string>technology.maierhofer.tapecraft</string>
 <key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleDocumentTypes</key><array><dict>
+<key>CFBundleTypeName</key><string>TapeCraft selection</string>
+<key>CFBundleTypeRole</key><string>Viewer</string>
+<key>LSHandlerRank</key><string>Owner</string>
+<key>LSItemContentTypes</key><array><string>technology.maierhofer.tapecraft.reference</string></array>
+</dict></array>
+<key>UTExportedTypeDeclarations</key><array><dict>
+<key>UTTypeIdentifier</key><string>technology.maierhofer.tapecraft.reference</string>
+<key>UTTypeDescription</key><string>TapeCraft selection</string>
+<key>UTTypeConformsTo</key><array><string>public.json</string></array>
+<key>UTTypeTagSpecification</key><dict>
+<key>public.filename-extension</key><array><string>tapecraft</string></array>
+</dict></dict></array>
 <key>CFBundleVersion</key><string>$version</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>NSHighResolutionCapable</key><true/>

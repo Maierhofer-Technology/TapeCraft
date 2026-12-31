@@ -1,3 +1,17 @@
+# TapeCraft 0.1.3
+
+This release includes the local 0.1.2 trials. There was no public 0.1.2 package. The direct reader and offline catalog retain the original 0.1.2 profile.
+
+- Export file and folder references from the offline catalog. Review Finder selections and restore a verified subset from the matching tape. This first implementation reads the entire generation.
+- Place the close control inside each idle tab and outline editable text fields in gray. Clarify what a directory archive contains.
+
+- Correct duplicate drive counts across macOS registry layers while preserving distinct drives of the same model.
+- Add explicit **Check media** status on macOS and retain **Check generations** for manual comparisons on every platform.
+- Add folder catalogs, plain file copies with SHA-256 readback and previews of exported LTFS Full Index XML to the shared desktop, CLI and MCP catalog.
+- Add experimental direct indexing, writing and restoring of TapeCraft's initial LTFS layout on macOS. **Writing irreversibly reformats one new, known-blank LTO-8 RW test cartridge.** MCP requires a drive-specific startup grant. No append, encryption or Veeam support. Separate-session readback leaves the tape loaded. One write-protected reload passed with test data. Third-party interoperability remains unverified.
+- Display the six-character VOLSER, volume name and complete UUID. Cache the original Full Index and optional verified manifest locally. Search offline across generations of formatted volumes with separate UUIDs. Warn about duplicate VOLSERs.
+- Overlap streaming and SHA-256 for multi-block files. Report source, buffered and synchronized write rates, payload read rate and restore destination verification separately.
+
 # TapeCraft 0.1.1
 
 - **Set up adapter** checks PCI/PCIe SAS controllers, driver binding and the system tape inventory. A SCSI or RAID candidate remains unconfirmed without SAS evidence. External adapters can provide additional connection information.
