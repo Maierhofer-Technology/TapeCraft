@@ -85,11 +85,11 @@ Use the [source policy](SOURCES.md) and [physical trial rules](RECOVERY.md). §3
 | 8.1.1.vol | M | Check 80 ASCII bytes, six-byte identifier and Table 16 constants | Set accessibility L, LTFS field, spaces, optional owner and final 4 | Valid owner and VOLSER | Misplaced L or non-ASCII serial | All | P/P | [pair] [identity] [independent] | [#17] |
 | 8.1.2.xml | M | Expect a single UTF-8 NFC XML 1.0 label with declaration | Record creator, format time, UUID and version | Independent legal XML formatting | Second XML document | All | P/P | [xml-direct] [xml-label] | [#17] |
 | 8.1.2.roles | M | Check local letter, distinct lowercase IP and DP and actual membership | Emit matching role map in both labels | Letters x and y | Duplicate physical binding | All | P/P | [xml-label] [independent] | [#17] |
-| 8.1.2.blocks | M | Respect declared size from 4096 bytes upward subject to safe resource limits | Use 524288 as recommended default | 4096 and 524288 | 4095 or oversized allocation | All | P/P | [order] [xml-label] [independent] | [#17] |
-| 8.1.2.compression | M | Read transparently with valid boolean | Enforce the declared drive compression state | Enabled and disabled | Mode drift after format | Mac | P/S | [xml-label] [independent] [compression] | [#18] |
+| 8.1.2.blocks | M | Respect declared size from 4096 bytes upward subject to safe resource limits | Use 524288 as recommended default | 4096 and 524288 | 4095 or oversized allocation | All | P/P | [order] [xml-label] [independent] [peer-blocks] | [#17] |
+| 8.1.2.compression | M | Read transparently with valid boolean | Enforce the declared drive compression state | Enabled and disabled | Mode drift after format | Mac | P/S | [xml-label] [independent] [compression] [peer-blocks] | [#18] |
 | 8.1.3.immutable | M | Remember both originals | Set labels only at format | Append preserves label bytes | Rewrite label for a rename | All | P/P | [weeks] [clients] | [#14] |
 | 8.1.3.future | R | Handle unknown root children safely | Never add private XML tags | Harmless extra child | Unknown tag overrides UUID | All | P/P | [xml-label] [limits] | [#17] |
-| 9.1.frame | M | Check both bounding marks, no trailing bytes | Finish each index as its own construct | Multiblock index | Missing final mark | All | P/P | [stream] [damage] [interrupt] | [#13] |
+| 9.1.frame | M | Check both bounding marks, no trailing bytes | Finish each index as its own construct | Multiblock index | Missing final mark | All | P/P | [stream] [damage] [interrupt] [peer-blocks] | [#13] |
 | 9.2.type | M | Distinguish Full from Incremental roots, require Full on IP | Close DP with Full on clean unmount | Intermediate DP delta | Incremental on IP | All | P/P | [replay] [xml-delta] [malformed] | [#13] |
 | 9.2.xml | M | Require declared XML 1.0, UTF-8 NFC and a single root directory | Emit preface and root tree | Escaped Unicode | DTD, wrong encoding or repeated root | All | P/P | [identity] [malformed] [xml-bad-full] | [#17] |
 | 9.2.1.full | I | Read Full preface example structure | Generate independent fixture with policy | Policy present | Missing root | All | P/P | [xml-full] [xml-bad-full] | [#17] |
@@ -236,12 +236,12 @@ Annex F is normative. Selecting a profile is optional. Apply its conditional rul
 | H.6.misc | I | Exercise equivalent state after mixed changes | Document alternate legal representations | Equivalent replay outcomes | Mistake XML order for state | All | P/P | [equivalence] | [#13] |
 | I.sources | I | Track bibliography independently from normative references | Keep protocol inputs in provenance register | Edition explicitly recorded | Use implementation source as specification | All | -/- | - | [#16] |
 | 2.2.baseline | T | Record scope of previous release | Separate current direct profile from generic LTFS | Read current direct profile | Accept mixed trial identifiers in baseline profile | All | P/P | [producer] [legacy] [xml-direct] | [#16] |
-| 2.2.actions | T | Compare command schemas and refusal results | Route UI, CLI and MCP through one authorization model | Same offline command on all surfaces | Hidden direct write or parameter drift | All | P/P | [parity] [ui-files] [clients] [directories] [preview] [span-ui] [recover-ui] [xml-clients] [xml-ui] | [#16] |
+| 2.2.actions | T | Compare command schemas and refusal results | Route UI, CLI and MCP through one authorization model | Same offline command on all surfaces | Hidden direct write or parameter drift | All | P/P | [parity] [ui-files] [clients] [directories] [preview] [span-ui] [recover-ui] [xml-clients] [xml-ui] [peer-mcp] | [#16] |
 | 2.2.ordinary | T | Read without TapeCraft wrapper, local catalog or creator match | Create a directly browsable ordinary tree | Independent empty folder and Unicode file | Require private manifest | All | P/P | [independent] [weeks] [ui-separate] [exchange] | [#17] |
 | 5.4.append | T | Check original UUID, generation and retained extents | Budget both partitions and require separate append approval with no path to format | Three dated folders | UUID substitution or path collision | All | P/P | [weeks] [history] [ui-approval] [recheck] [budget] | [#14] |
 | 9.2.edits | T | Restore current and earlier trees separately | Create, append, rename, replace and logically delete | Recover old bytes after rename | Claim physical erasure after deletion | All | P/P | [edits] [ui-history] [clients] | [#17] |
 | 10.interrupt | T | Find last provably consistent state at every update boundary | Offer separately authorized recovery, no automatic repair | Failure after data flush | Blank retry or repair on read | All | P/P | [interrupt] [ui-history] [same-load] [recover] [recover-ui] [peer-checkpoints] | [#18] |
-| 2.2.virtual | T | Import freshly formatted peer records and restore by digest | Mount TapeCraft records without a catalog and alternate writers | Fresh FUSE mounts with three or four generations | Peer writes an index below the label floor or payload bytes change | Linux | P/P | [exchange] [floor] [corrupt] [peer-checkpoints] | [#19] |
+| 2.2.virtual | T | Import freshly formatted peer records and restore by digest | Mount TapeCraft records without a catalog and alternate writers | Fresh FUSE mounts with three or four generations | Peer writes an index below the label floor or payload bytes change | Linux | P/P | [exchange] [floor] [corrupt] [peer-checkpoints] [peer-blocks] [peer-mcp] | [#19] |
 | 2.2.physical | T | Confirm Windows and Linux paths independently | Keep each transport disabled pending qualification | Read-only reload per OS | Treat adapter discovery as tape proof | Lab | U/U | - | [#10] |
 | 2.2.weekly | T | Independently verify first and last weeks after protected reload | Separate authorized disposable media and separate loads | Three writes, fresh catalog | Compare only cached bytes | Lab | U/U | - | [#15] |
 | 2.2.exchange | T | Import another writer’s tape and verify external digests | Independent reader mounts TapeCraft tree after reload | Reverse roles and alternate writers | Report same-load self-read as interchange | Lab | U/U | - | [#19] |
@@ -400,6 +400,9 @@ See [reproduction and boundaries](LTFS-REFERENCE.md). The Python exchange tests 
 - [nested-moves] `nested_moves_keep_identity_and_refresh_only_checkpoint_and_membership_fields`
 - [mutable] `mutable_policy_can_be_replaced_removed_or_frozen_at_full_checkpoints`
 
+- [peer-blocks] `alternate_blocks`
+- [peer-mcp] `mcp_browse`
+
 ## Qualification record to attach before advancing coverage
 
 For each fixture key record the revision, operating system, tool versions, direction, expected result, actual result and a sanitized test link. For physical runs add controller, drive and media classes, write protection, load history and independent file digests. Keep device identifiers and raw artifacts private. Track an unsupported peer feature separately from a failed TapeCraft case. Use independent implementations only as black boxes under [#19]. The table does not grant authorization for any device operation.
@@ -523,3 +526,5 @@ For each fixture key record the revision, operating system, tool versions, direc
 [permission-copy]: ../crates/tapecraft-image/src/tests/segments.rs
 [nested-moves]: ../crates/tapecraft-image/src/tests.rs
 [mutable]: ../crates/tapecraft-image/src/tests.rs
+[peer-blocks]: ../scripts/check-reference.py
+[peer-mcp]: ../scripts/check-reference.py

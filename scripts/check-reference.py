@@ -20,6 +20,7 @@ PARTITIONS = ("index.tap", "data.tap")
 WORD = struct.Struct("<I")
 MAX = 0xffffff
 LIMIT = 128  # small synthetic fixture only
+BLOCKS = {"small": 16384, "quarter": 262144, "large": 1048576, "defaults": 524288}
 
 
 def require(condition, message):
@@ -105,6 +106,28 @@ def run(operation, *, rejection=None, **fields):
     return json.loads(result.stdout)["details"]
 
 
+def mcp_browse(pair):
+    root = pair.parent
+    rpc = {"jsonrpc": "2.0"}
+    requests = [
+        {**rpc, "id": 0, "method": "initialize",
+         "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                    "clientInfo": {"name": "reference-check", "version": "1"}}},
+        {**rpc, "method": "notifications/initialized"},
+        {**rpc, "id": 1, "method": "tools/call",
+         "params": {"name": "browse_ltfs", "arguments": {
+             "image": str(pair), "generation": "", "query": "", "page": 1}}},
+    ]
+    with tempfile.TemporaryDirectory() as scratch:
+        output = subprocess.run([APP, "mcp", "--automation-read-root", root,
+                                 "--automation-write-root", scratch],
+                                input="".join(json.dumps(m) + "\n" for m in requests),
+                                text=True, capture_output=True, timeout=30, check=True)
+    reply = json.loads(output.stdout.splitlines()[-1])
+    require(reply["id"] == 1 and not reply["result"]["isError"], "MCP failed")
+    return reply["result"]["structuredContent"]["details"]
+
+
 class InterruptedTail(Exception):
     """Pinned peer rejected an unconfirmed Incremental Index at EOD."""
 
@@ -185,8 +208,18 @@ def fixture(root, sparse=False):
             writer.write(b"xyz")
 
 
+def variant_fixture(root, variant):
+    if variant == "small":
+        root.mkdir(exist_ok=True)
+        for i in range(42):
+            (root / str(i)).write_bytes(f"tiny{i}".encode())
+    else:
+        fixture(root, sparse=variant == "create")
+
+
 def restore(pair, generation, expected, version="2.4.0"):
     info = run("browse_ltfs", image=pair, generation="", query="", page=1)
+    require(mcp_browse(pair) == info, "CLI and MCP disagree on the same pair")
     print("TapeCraft", info["version"], info["volume_id"], info["volume_name"],
           info["generations"], info["consistent"])
     require(info["consistent"] and info["generation"] == generation, "unexpected generation")
@@ -238,17 +271,22 @@ def unpack(pair, payload):
 def worker(root, operation, payload):
     require(sys.platform == "linux" and os.getuid(), "use an unprivileged Linux user")
     cart = root / "cart"
-    if operation == "create":
+    if operation == "create" or operation in BLOCKS:
         cart.mkdir()
         configure(cart)
-        out = subprocess.run(["mkltfs", "-e", "file", "-d", cart, "-s", "SYN001",
-                              "-n", "Synthetic", "-c"], timeout=60, cwd=root,
+        args = ["mkltfs", "-e", "file", "-d", cart]
+        if operation != "defaults":
+            args += ["-s", "SYN001", "-n", "Synthetic", "-c"]
+            if operation in BLOCKS:
+                args += ["-b", str(BLOCKS[operation]), "--no-override"]
+        out = subprocess.run(args, timeout=60, cwd=root,
                              capture_output=True, text=True)
         require(not out.returncode, out.stderr[-900:])
         readable(cart)
         with mounted(cart, True) as tree:
-            fixture(tree, sparse=True)
-            os.setxattr(tree / "ranges", "user.fixture", b"metadata")
+            variant_fixture(tree, operation)
+            if operation == "create":
+                os.setxattr(tree / "ranges", "user.fixture", b"metadata")
     else:
         require(operation in ("read", "append", "interrupted"), "unknown reference operation")
         unpack(root / "pair", payload)
@@ -392,6 +430,35 @@ def interchange(root, first):
     check_damage(root, copy)
 
 
+def alternate_blocks(root, variant):
+    source, pair, copy = root / "source", root / "pair", root / "copy"
+    variant_fixture(source, variant)
+    expected = snapshot(source)
+    reference(variant, expected, dest=pair)
+    before = mcp_browse(pair)
+    append(pair, source, copy)
+    after = mcp_browse(copy)
+    require(before["generation"] == 2 and after["generation"] == 3, "lost generation")
+    require(before["volume_uuid"] == after["volume_uuid"], "UUID changed")
+    for folder, info in [(pair, before), (copy, after)]:
+        require(info["consistent"] and info["block_bytes"] == BLOCKS[variant],
+                "block size or coherence changed")
+        if variant == "defaults":
+            require(info["volume_id"] == " " * 6 and info["volume_name"] == ""
+                    and info["compression"], "default label changed")
+        else:
+            require(info["ltfs"]["ltfs.policyAllowUpdate"] is False, "lost policy freeze")
+        if variant == "small":
+            require(records(folder / "index.tap")[-3] is not None, "expected multi-block index")
+    expected.update({f"week/{k}": v for k, v in snapshot(source).items()})
+    expected["week"] = None
+    out = root / "restored"
+    run("restore_ltfs", image=copy, generation="", item_path="", destination=out)
+    verify(out, expected)
+    reference("read", expected, copy)
+    print(f"Verified {BLOCKS[variant]} byte records ({variant})")
+
+
 def checkpoints(root):
     # This producer uses the public Rust codec to exercise Annex H.2.
     # It does not depend on, or modify, anything from the peer.
@@ -440,6 +507,9 @@ def main():
     require(not failures, f"Failed first writers: {failures}")
     with tempfile.TemporaryDirectory() as directory:
         checkpoints(Path(directory).resolve())
+    for variant in BLOCKS:
+        with tempfile.TemporaryDirectory() as directory:
+            alternate_blocks(Path(directory).resolve(), variant)
 
 
 if __name__ == "__main__":
