@@ -12,5 +12,7 @@ workspace = true
 
 [dependencies]
 serde.workspace = true
+unicode-casefold = "0.2"
 unicode-normalization.workspace = true
+unicode-segmentation = "1.14"
 xml-rs = "0.8.29"

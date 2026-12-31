@@ -92,6 +92,7 @@ fn desktop_registry_cli_and_mcp_agree_on_every_operation() {
                 // Creation assigns a fresh UUID. Exercise real images separately below.
                 Action::BrowseLtfs
                 | Action::RestoreLtfs
+                | Action::RestoreSpannedLtfs
                 | Action::CreateLtfs
                 | Action::PlanLtfs
                 | Action::ApplyLtfs => json!({"format":true}),
@@ -115,6 +116,7 @@ fn desktop_registry_cli_and_mcp_agree_on_every_operation() {
         let rejection = match spec.action {
             Action::BrowseLtfs
             | Action::RestoreLtfs
+            | Action::RestoreSpannedLtfs
             | Action::CreateLtfs
             | Action::PlanLtfs
             | Action::ApplyLtfs => Some("Expected exactly these fields"),
@@ -571,6 +573,7 @@ mod ltfs_files {
                 "browse_ltfs" => "ltfs_image",
                 "create_ltfs" => "ltfs_create",
                 "restore_ltfs" => "ltfs_restore",
+                "restore_spanned_ltfs" => "ltfs_spanned_restore",
                 "plan_ltfs" => "ltfs_plan",
                 "apply_ltfs" => "ltfs_apply",
                 _ => panic!("Unexpected LTFS image command {name}"),
@@ -593,6 +596,159 @@ mod ltfs_files {
 
     fn append(image: &Path, source: &Path) -> Value {
         json!({"image":image,"source":source,"change":"append","item_path":"week-02","new_path":""})
+    }
+
+    // Independent SIMH framing for small synthetic partitions. A file mark
+    // is a single zero word. Odd records have one pad byte before the trailer.
+    fn record(tape: &mut Vec<u8>, bytes: &[u8]) {
+        let word = (bytes.len() as u32).to_le_bytes();
+        tape.extend(word);
+        if !bytes.is_empty() {
+            tape.extend(bytes);
+            if bytes.len() % 2 == 1 {
+                tape.push(0);
+            }
+            tape.extend(word);
+        }
+    }
+
+    const ITEM: &str = "docs/letter.txt";
+
+    fn spanned_pair(set: &Path, corrupt: bool) {
+        use tapecraft_ltfs::{
+            Payload, plan,
+            standard::{Entry, Xattr, parse_index, write_index},
+        };
+
+        // Reverse directory order to ensure ordering comes from the index.
+        // The hashes are fixed answers for "a" and "bc", irrespective of
+        // any corruption injected into the second data partition.
+        for (n, folder, offset, data, hash) in [
+            (
+                1,
+                "z",
+                b'0',
+                b"a".as_slice(),
+                "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+            ),
+            (
+                2,
+                "a",
+                b'1',
+                if corrupt { b"bx" } else { b"bc" },
+                "1e0bbd6c686ba050b8eb03ffeedc64fdc9d80947fce821abbe5d6dc8d252c5ac",
+            ),
+        ] {
+            let dir = set.join(folder);
+            fs::create_dir_all(&dir).unwrap();
+            let segment = format!("{ITEM}-LTFSseg{n}");
+            let image = plan(
+                &format!("c600a783-0516-4f2e-916b-057689bf99e{n}"),
+                "2024-02-29T13:14:15.123456789Z",
+                &["docs".into()],
+                &[Payload {
+                    path: segment.clone(),
+                    bytes: data.len() as u64,
+                }],
+                false,
+                &format!("ARC00{n}"),
+                "Spanned archive",
+            )
+            .unwrap();
+            for (file, label, xml) in [
+                ("index.tap", image.label_a, image.index_a),
+                ("data.tap", image.label_b, image.index_b),
+            ] {
+                let mut index = parse_index(&xml).unwrap();
+                let entry = index
+                    .entries
+                    .iter_mut()
+                    .find(|e| e.path == segment)
+                    .unwrap();
+                entry.xattrs = vec![
+                    Xattr {
+                        key: "ltfs.spannedFileOffset".into(),
+                        value: vec![offset],
+                        binary: false,
+                    },
+                    Xattr {
+                        key: "ltfs.hash.sha256sum".into(),
+                        value: hash.as_bytes().to_vec(),
+                        binary: false,
+                    },
+                ];
+                let other = 3 - n;
+                let path = format!("{ITEM}-LTFSseg{other}");
+                let target = format!("/ARC00{other}/{path}");
+                index.highest_uid += 1;
+                index.entries.push(Entry {
+                    path,
+                    uid: index.highest_uid,
+                    length: target.len() as u64,
+                    symlink: Some(target),
+                    ..Entry::default()
+                });
+                let mut tape = Vec::new();
+                record(&mut tape, &image.vol1);
+                record(&mut tape, &[]);
+                record(&mut tape, &label);
+                record(&mut tape, &[]);
+                if file == "data.tap" {
+                    record(&mut tape, data);
+                }
+                record(&mut tape, &[]);
+                record(&mut tape, &write_index(&index).unwrap());
+                record(&mut tape, &[]);
+                fs::write(dir.join(file), tape).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn cli_and_mcp_restore_the_same_verified_spanned_file_and_refuse_corruption() {
+        const TOOL: &str = "restore_spanned_ltfs";
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let set = root.join("set");
+        spanned_pair(&set, false);
+        let request = |name| json!({"image":set,"item_path":ITEM,"destination":root.join(name)});
+        let cli = invoke(None, TOOL, request("cli"));
+        let mcp = invoke(Some(root), TOOL, request("mcp"));
+        assert_eq!(cli, mcp);
+        let info = &cli["details"];
+        assert_eq!(info["segment_count"], 2);
+        assert_eq!(info["volume_count"], 2);
+        assert_eq!(info["restored_bytes"], 3);
+        assert_eq!(info["restored_files"], 1);
+        assert_eq!(info["verified_index_hashes"], 2);
+        assert_eq!(info["readback_verified"], true);
+        assert_eq!(
+            info["sha256"],
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert!(info["warning"].as_str().is_some_and(|s| !s.is_empty()));
+        for name in ["cli", "mcp"] {
+            let destination = root.join(name);
+            assert_eq!(fs::read(destination.join("letter.txt")).unwrap(), b"abc");
+            assert_eq!(fs::read_dir(destination).unwrap().count(), 1);
+        }
+        spanned_pair(&set, true);
+        let args = request("never");
+        let cli = binary()
+            .args(["run", TOOL, &args.to_string()])
+            .output()
+            .unwrap();
+        assert!(!cli.status.success() && !root.join("never").exists());
+        let replies = messages(root, &[init(), call(1, TOOL, args)]);
+        let reply = &replies[1]["result"];
+        assert_eq!(reply["isError"], true, "{reply}");
+        let reason = reply["content"][0]["text"].as_str().unwrap();
+        assert!(
+            reason.contains("SHA-256") && reason.contains("LTFSseg2"),
+            "{reason}"
+        );
+        assert!(String::from_utf8_lossy(&cli.stderr).contains(reason));
+        assert!(!root.join("never").exists());
     }
 
     #[test]
@@ -763,9 +919,23 @@ mod ltfs_files {
                         "item_path":"file.txt","new_path":""
                     }),
                 ),
+                call(
+                    7,
+                    "restore_spanned_ltfs",
+                    json!({
+                        "image":dir.path(), "item_path":ITEM, "destination":allowed
+                    }),
+                ),
+                call(
+                    8,
+                    "restore_spanned_ltfs",
+                    json!({
+                        "image":image, "item_path":ITEM, "destination":outside
+                    }),
+                ),
             ],
         );
-        assert_eq!(replies.len(), 7);
+        assert_eq!(replies.len(), 9);
         for (reply, reason) in replies[1..].iter().zip([
             "read root",
             "read root",
@@ -773,6 +943,8 @@ mod ltfs_files {
             "read root",
             "write root",
             "read root",
+            "read root",
+            "write root",
         ]) {
             assert_eq!(reply["result"]["isError"], true, "{reply}");
             assert!(
@@ -784,6 +956,49 @@ mod ltfs_files {
             );
         }
         assert!(!outside.exists() && !allowed.exists());
+    }
+
+    #[test]
+    fn recovery_requires_a_reviewed_plan_for_the_exact_interrupted_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let source = root.join("tree");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("test"), b"sample").unwrap();
+        let pair = root.join("pair");
+        invoke(None, "create_ltfs", create(&source, &pair));
+        let path = pair.join("data.tap");
+        let original = fs::read(&path).unwrap();
+        let mut interrupted = original.clone();
+        interrupted.extend_from_slice(&[0, 0, 0, 0, 0x11]);
+        fs::write(&path, &interrupted).unwrap();
+        let mut request =
+            json!({"image":pair,"change":"recover","source":"","item_path":"","new_path":""});
+        let preview = invoke(Some(root), "plan_ltfs", request.clone());
+        assert_eq!(preview, invoke(None, "plan_ltfs", request.clone()));
+        assert_eq!(preview["details"]["excluded_bytes"], 5);
+        assert_eq!(preview["details"]["consistent"], false);
+        request["plan_id"] = preview["details"]["plan_id"].clone();
+        let dest = root.join("verified");
+        request["destination"] = json!(dest);
+        *interrupted.last_mut().unwrap() ^= 1;
+        fs::write(&path, &interrupted).unwrap();
+        assert!(
+            !binary()
+                .args(["run", "apply_ltfs", &request.to_string()])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(!dest.exists());
+        *interrupted.last_mut().unwrap() ^= 1;
+        fs::write(&path, &interrupted).unwrap();
+        let report = invoke(Some(root), "apply_ltfs", request);
+        assert_eq!(report["details"]["generation"], 1);
+        assert_eq!(report["details"]["consistent"], true);
+        assert_eq!(fs::read(dest.join("data.tap")).unwrap(), original);
+        assert_eq!(fs::read(path).unwrap(), interrupted);
     }
 
     #[test]
@@ -817,5 +1032,58 @@ mod ltfs_files {
             "{stderr} vs {reply}"
         );
         assert!(!output.exists());
+    }
+}
+
+#[test]
+fn label_full_and_incremental_previews_are_distinct_in_both_transports() {
+    use tapecraft_ltfs::{
+        plan,
+        standard::{parse_index, write_index},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let xml = dir.path().join("metadata.xml");
+    let pair = plan(
+        "ac808bf1-86a8-4865-8a8e-6da698f8597d",
+        "2026-01-02T03:04:05.000000000Z",
+        &[],
+        &[],
+        false,
+        "LAB001",
+        "Lab",
+    )
+    .unwrap();
+    let mut delta = parse_index(&pair.index_b).unwrap();
+    delta.generation = 3;
+    delta.incremental = true;
+    delta.allow_policy_update = None;
+    delta.previous = Some(delta.location);
+    delta.location.block += 3;
+    for (i, document) in [pair.label_a, pair.index_a, write_index(&delta).unwrap()]
+        .iter()
+        .enumerate()
+    {
+        fs::write(&xml, document).unwrap();
+        let args = json!({"index_file":xml});
+        let cli = binary()
+            .args(["run", "inspect_ltfs_index", &args.to_string()])
+            .output()
+            .unwrap();
+        assert!(
+            cli.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cli.stderr)
+        );
+        let reply: Value = serde_json::from_slice(&cli.stdout).unwrap();
+        let answers = messages(dir.path(), &[init(), call(1, "inspect_ltfs_index", args)]);
+        assert_eq!(answers[1]["result"]["structuredContent"], reply);
+        assert_eq!(reply["details"]["volume_uuid"], delta.uuid);
+        assert_eq!(reply["details"]["physical_io"], false);
+        if i == 0 {
+            assert_eq!(reply["evidence"], "ltfs_label_xml");
+        } else {
+            assert_eq!(reply["details"]["incremental"], i == 2);
+            assert_eq!(reply["details"]["total_bytes"].is_null(), i == 2);
+        }
     }
 }

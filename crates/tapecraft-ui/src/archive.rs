@@ -92,10 +92,13 @@ impl Tab {
         for field in spec(action).fields {
             input[field.key()] = match field {
                 Field::Version => unreachable!("Updates own the version field"),
+                Field::Image if action == Action::RestoreSpannedLtfs => json!(ltfs.spanned_root),
                 Field::Image => json!(ltfs.image),
                 Field::Generation => json!(ltfs.generation),
                 Field::Change => json!(ltfs.change.key()),
                 Field::ItemPath if action == Action::RestoreLtfs => json!(ltfs.restore_path),
+                Field::ItemPath if action == Action::RestoreSpannedLtfs => json!(ltfs.spanned_path),
+                Field::ItemPath if ltfs.change == ltfs::Change::Recover => json!(""),
                 Field::ItemPath => json!(ltfs.item_path),
                 Field::NewPath => json!(if ltfs.change == ltfs::Change::Rename {
                     ltfs.new_path.as_str()
@@ -145,6 +148,10 @@ impl Form {
                 continue; // Only the destination is editable on a reviewed plan.
             }
             let (label, value) = match field {
+                Field::Image if spec.action == Action::RestoreSpannedLtfs => (
+                    "Parent folder with 2–32 LTFS volume folders",
+                    &mut self.ltfs.spanned_root,
+                ),
                 Field::Image => (
                     "LTFS folder with index.tap and data.tap",
                     &mut self.ltfs.image,
@@ -280,7 +287,7 @@ impl Form {
                     )
                 }
                 Field::Source => ("Source folder", &mut self.source),
-                Field::IndexFile => ("LTFS index XML", &mut self.index_file),
+                Field::IndexFile => ("LTFS label or index XML", &mut self.index_file),
                 Field::Archive => ("Archive folder", &mut self.archive),
                 Field::Destination if spec.action == Action::IndexVolume => {
                     ("New local catalog folder", &mut self.destination)
@@ -393,6 +400,32 @@ pub(super) fn activity(ui: &mut Ui, out: &Outcome, action: Action) {
             });
         }
     }
+    if action == Action::InspectLtfs {
+        if let Some(message) = out.details["warning"].as_str() {
+            ui.colored_label(ui.visuals().warn_fg_color, message);
+        }
+        for (key, title) in [
+            ("volume_name", "Volume"),
+            ("volume_uuid", "LTFS UUID"),
+            ("creator", "Creator"),
+            ("timestamp", "UTC"),
+            ("partition", "Partition"),
+        ] {
+            if let Some(value) = out.details[key].as_str() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(caption(ui, title));
+                    ui.add(
+                        Label::new(RichText::new(value).monospace())
+                            .wrap()
+                            .selectable(true),
+                    );
+                });
+            }
+        }
+        if let Some(n) = out.details["block_bytes"].as_u64() {
+            ui.label(format!("{n} B per block"));
+        }
+    }
     if let Some(drives) = out.details["drives"].as_array() {
         for d in drives {
             ui.label(format!(
@@ -408,17 +441,24 @@ pub(super) fn activity(ui: &mut Ui, out: &Outcome, action: Action) {
         for row in files {
             let hash = row["sha256"].as_str().unwrap_or_default();
             ui.horizontal(|ui| {
-                let path = row["path"].as_str().unwrap_or_default();
+                let raw = row["path"].as_str().unwrap_or_default();
+                let path = match (row["deleted"].as_bool(), row["directory"].as_bool()) {
+                    (Some(true), _) => format!("Deleted · {raw}"),
+                    (_, Some(true)) => format!("{raw}/"),
+                    _ => raw.to_owned(),
+                };
                 let width = (ui.available_width() - 205.).max(60.);
                 ui.add_sized(
                     [width, 20.],
-                    Label::new(RichText::new(path).monospace().size(13.)).truncate(),
+                    Label::new(RichText::new(&path).monospace().size(13.)).truncate(),
                 )
                 .on_hover_text(path);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(caption(ui, hash.get(..12).unwrap_or(hash)).monospace())
                         .on_hover_text(hash);
-                    ui.label(caption(ui, &format!("{} B", row["bytes"])));
+                    if let Some(n) = row["bytes"].as_u64() {
+                        ui.label(caption(ui, &format!("{n} B")));
+                    }
                 });
             });
         }

@@ -31,6 +31,11 @@ pub(super) fn run(action: Action, input: Arguments, access: &Access) -> Result<O
             "ltfs_restore",
             image::restore(&root()?, generation, item, &dest()?)?,
         ),
+        Action::RestoreSpannedLtfs => (
+            "Reassembled and checked",
+            "ltfs_spanned_restore",
+            image::restore_spanned(&root()?, item, &dest()?)?,
+        ),
         Action::CreateLtfs => (
             "Created and checked",
             "ltfs_create",
@@ -56,7 +61,7 @@ pub(super) fn run(action: Action, input: Arguments, access: &Access) -> Result<O
                         file.file_name().ok_or("Missing file name.")?,
                     )?)
                 }
-                "rename" | "delete" if source.is_empty() => None,
+                "rename" | "delete" | "recover" if source.is_empty() => None,
                 _ => return Err("Unknown change or unexpected source.".into()),
             };
             let change = image::Change {
@@ -86,6 +91,16 @@ pub(super) fn run(action: Action, input: Arguments, access: &Access) -> Result<O
         }
         _ => return Err("Expected an LTFS image command.".into()),
     };
+    if action == Action::RestoreSpannedLtfs {
+        return Ok(report(
+            format!(
+                "{label} · {} segments · {} bytes",
+                details["segment_count"], details["restored_bytes"]
+            ),
+            evidence,
+            details,
+        ));
+    }
     let files = details["restored_files"]
         .as_u64()
         .unwrap_or_else(|| details["file_count"].as_u64().unwrap_or_default());
@@ -103,4 +118,102 @@ pub(super) fn run(action: Action, input: Arguments, access: &Access) -> Result<O
         evidence,
         details,
     ))
+}
+
+/// A standalone document never proves partition consistency. A directory-only
+/// export without a preface remains useful as an explicitly unvalidated list.
+pub(super) fn inspect(xml: &[u8]) -> Result<Outcome, String> {
+    use serde_json::json;
+    use tapecraft_ltfs::standard::{parse_index, parse_label};
+    let text = std::str::from_utf8(xml).map_err(|_| "LTFS XML requires UTF-8.")?;
+    if text.contains("<ltfslabel")
+        && !text.contains("<ltfsindex")
+        && !text.contains("<ltfsincrementalindex")
+    {
+        let l = parse_label(xml)?;
+        return Ok(report(
+            format!("LTFS {} · label · partition {}", l.version, l.partition),
+            "ltfs_label_xml",
+            json!({
+                "version":l.version,"volume_uuid":l.uuid,"creator":l.creator,"timestamp":l.format_time,
+                "partition":l.partition,"index_partition":l.index_partition,"data_partition":l.data_partition,
+                "block_bytes":l.block_size,"compression":l.compression,"physical_io":false
+            }),
+        ));
+    }
+    let index = match parse_index(xml) {
+        Ok(i) => i,
+        Err(e) if text.contains("<ltfsincrementalindex") => {
+            return Err(format!("Incremental LTFS index: {e}"));
+        }
+        Err(e)
+            if text.contains("<volumeuuid")
+                || text.contains("<creator")
+                || text.contains("<location") =>
+        {
+            return Err(e);
+        }
+        Err(_) => {
+            let tree = tapecraft_ltfs::inspect(xml)?;
+            let mut info = json!(tree);
+            info["warning"] = json!(
+                "Tree preview only. Missing LTFS preface. No structural or payload verification."
+            );
+            info["physical_io"] = json!(false);
+            return Ok(report(
+                format!(
+                    "LTFS tree preview · generation {} · {} files",
+                    tree.generation, tree.file_count
+                ),
+                "ltfs_index_xml",
+                info,
+            ));
+        }
+    };
+    let mut preview = Vec::new();
+    let mut files = 0usize;
+    let mut dirs = 0usize;
+    let mut bytes = 0u64;
+    let mut changes = 0usize;
+    for e in &index.entries {
+        if e.directory {
+            dirs += 1;
+        } else {
+            files += 1;
+            bytes = bytes
+                .checked_add(e.length)
+                .ok_or("LTFS file length overflow.")?;
+        }
+        if !e.path.is_empty() && (index.incremental || !e.directory) {
+            changes += 1;
+            if preview.len() < 50 {
+                let length = (!e.directory && !e.deleted && e.delta.is_none_or(|d| d.length))
+                    .then_some(e.length);
+                preview.push(json!({"path":e.path,"bytes":length,"uid":e.uid,"directory":e.directory,"deleted":e.deleted,"link":e.symlink}));
+            }
+        }
+    }
+    let mut info = json!({"version":index.version,"volume_name":index.volume_name,"volume_uuid":index.uuid,"generation":index.generation,
+        "incremental":index.incremental,"physical_io":false,"timestamp":index.update_time,"creator":index.creator,
+        "partition":index.location.partition,"location":index.location,"previous":index.previous,
+        "previous_incremental":index.previous_incremental,"locked":index.locked,
+        "preview":preview,"truncated":changes>50});
+    let summary = if index.incremental {
+        info["change_entries"] = json!(changes);
+        info["warning"] =
+            json!("Changes only. Load both partition files to reconstruct this generation.");
+        format!(
+            "Incremental LTFS index · generation {} · {changes} entries",
+            index.generation
+        )
+    } else {
+        info["total_bytes"] = json!(bytes);
+        info["file_count"] = json!(files);
+        info["directory_count"] = json!(dirs);
+        format!(
+            "LTFS {} · generation {} · {files} files · {bytes} bytes",
+            index.version, index.generation
+        )
+    };
+    Ok(report(summary, "ltfs_index_xml", info))
 }

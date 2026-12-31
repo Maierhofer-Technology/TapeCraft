@@ -214,11 +214,25 @@ impl Partition {
         Ok(())
     }
 
+    pub fn after_index(&self, pos: Position) -> Result<u64> {
+        let span = self
+            .metadata
+            .iter()
+            .skip(1)
+            .find(|r| self.label.partition == pos.partition && (r.start + 1) as u64 == pos.block)
+            .ok_or("Missing confirmed LTFS index.")?;
+        Ok(self.offsets.get(span.end).copied().unwrap_or(self.end))
+    }
+
     pub fn prefix(&mut self, out: &mut impl Write) -> Result<String> {
+        self.copy_bytes(self.end, out)
+    }
+
+    pub fn copy_bytes(&mut self, bytes: u64, out: &mut impl Write) -> Result<String> {
         self.file.rewind().map_err(error)?;
         let mut hash = Sha256::new();
         let mut buf = vec![0; BLOCK];
-        let mut remain = self.end;
+        let mut remain = bytes;
         while remain > 0 {
             let chunk = &mut buf[..remain.min(BLOCK as u64) as usize];
             self.file.read_exact(chunk).map_err(error)?;

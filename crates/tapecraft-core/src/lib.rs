@@ -78,10 +78,10 @@ impl Field {
                 json!({"type":"string","pattern":"^([1-9][0-9]*)?$","description":"Generation number or empty for latest."})
             }
             Self::ItemPath => {
-                json!({"type":"string","description":"Relative LTFS path with / separators. Empty for whole-volume restore only."})
+                json!({"type":"string","description":"Relative LTFS path with / separators. Empty for whole-volume restore or recovery."})
             }
             Self::Change => {
-                json!({"type":"string","enum":["append","add","replace","rename","delete"]})
+                json!({"type":"string","enum":["append","add","replace","rename","delete","recover"]})
             }
             Self::NewPath => {
                 json!({"type":"string","description":"New relative path for rename. Empty otherwise."})
@@ -118,7 +118,7 @@ impl Field {
             _ => json!({"type":"string","minLength":1,"description":match self {
                 Self::Destination => "New absolute directory path. Its parent must already exist.",
                 Self::Archive => "Absolute path of a TapeCraft archive folder.",
-                Self::IndexFile => "Absolute path of an exported LTFS Full Index XML file.",
+                Self::IndexFile => "Absolute path of an LTFS label, Full Index or Incremental Index XML file.",
                 Self::Version => "Exact release version returned by check_update.",
                 _ => "Absolute path of an existing source folder.",
             }}),
@@ -148,7 +148,11 @@ impl Spec {
             .iter()
             .map(|field| {
                 let schema = if *field == Source && matches!(self.action, PlanLtfs | ApplyLtfs) {
-                    json!({"type":"string","description":"Absolute folder for append, absolute file for add/replace, empty for rename/delete."})
+                    json!({"type":"string","description":"Absolute folder for append, absolute file for add/replace, empty for rename/delete/recover."})
+                } else if *field == Image && self.action==RestoreSpannedLtfs {
+                    json!({"type":"string","minLength":1,"description":"Absolute directory containing 2–32 volume folders, each with index.tap and data.tap."})
+                } else if *field == ItemPath && self.action==RestoreSpannedLtfs {
+                    json!({"type":"string","minLength":1,"description":"Original relative LTFS file path without segment suffix."})
                 } else if *field == Query && self.action == BrowseLtfs {
                     json!({"type":"string","description":"Filter by path, empty for all."})
                 } else { field.schema() };
@@ -188,6 +192,7 @@ pub enum Action {
     InspectLtfs,
     BrowseLtfs,
     RestoreLtfs,
+    RestoreSpannedLtfs,
     CreateLtfs,
     PlanLtfs,
     ApplyLtfs,
@@ -292,7 +297,7 @@ pub const COMMANDS: &[Spec] = &[
         action: InspectLtfs,
         name: "inspect_ltfs_index",
         label: "Read LTFS index",
-        help: "Preview an exported LTFS Full Index XML (2.5.0). The index describes one generation. No files are extracted or verified.",
+        help: "Inspect an exported LTFS label, Full Index or Incremental Index XML (2.5.0). An incremental index describes changes only. No payloads are read.",
         fields: &[IndexFile],
     },
     Spec {
@@ -301,49 +306,6 @@ pub const COMMANDS: &[Spec] = &[
         label: "Copy files",
         help: "Copy plain files to or from a mounted volume. Reopen the copy and compare SHA-256 hashes. No archive or sidecar is added.",
         fields: &[Source, Destination],
-    },
-    Spec {
-        action: BrowseLtfs,
-        name: "browse_ltfs",
-        label: "Browse LTFS",
-        help: "Browse two captured LTFS partitions by generation and path. Empty generation selects latest. No device access.",
-        fields: &[Image, Generation, Query, Page],
-    },
-    Spec {
-        action: RestoreLtfs,
-        name: "restore_ltfs",
-        label: "Restore LTFS",
-        help: "Extract a file or folder from an LTFS image into a new folder. Leave item path empty for the entire tree. Links are never followed.",
-        fields: &[Image, Generation, ItemPath, Destination],
-    },
-    Spec {
-        action: CreateLtfs,
-        name: "create_ltfs",
-        label: "Create LTFS",
-        help: "Create an offline two-partition LTFS image with a plain file tree and verify it. Does not write a cartridge.",
-        fields: &[Source, VolumeId, VolumeName, Destination],
-    },
-    Spec {
-        action: PlanLtfs,
-        name: "plan_ltfs",
-        label: "Plan LTFS update",
-        help: "Preview a new generation of an LTFS image. Review the change and bytes before applying the returned plan ID.",
-        fields: &[Image, Change, Source, ItemPath, NewPath],
-    },
-    Spec {
-        action: ApplyLtfs,
-        name: "apply_ltfs",
-        label: "Apply LTFS update",
-        help: "Recheck a reviewed plan and create a new LTFS image. Logical deletion retains historical data. Input partitions are never modified.",
-        fields: &[
-            Image,
-            Change,
-            Source,
-            ItemPath,
-            NewPath,
-            PlanId,
-            Destination,
-        ],
     },
     Spec {
         action: Create,
@@ -372,6 +334,56 @@ pub const COMMANDS: &[Spec] = &[
         label: "Restore files",
         help: "Recover the archive to a new directory and check each file against the manifest.",
         fields: &[Archive, Destination],
+    },
+    Spec {
+        action: BrowseLtfs,
+        name: "browse_ltfs",
+        label: "Browse LTFS",
+        help: "Browse two captured LTFS partitions by generation and path. Empty generation selects latest. No device access.",
+        fields: &[Image, Generation, Query, Page],
+    },
+    Spec {
+        action: RestoreLtfs,
+        name: "restore_ltfs",
+        label: "Restore LTFS",
+        help: "Extract a file or folder from an LTFS image into a new folder. Leave item path empty for the entire tree. Links are never followed.",
+        fields: &[Image, Generation, ItemPath, Destination],
+    },
+    Spec {
+        action: RestoreSpannedLtfs,
+        name: "restore_spanned_ltfs",
+        label: "Restore spanned file",
+        help: "Reassemble a file from a folder of LTFS volume pairs. Use the original relative path without -LTFSsegN. Checks offsets, links and readback.",
+        fields: &[Image, ItemPath, Destination],
+    },
+    Spec {
+        action: CreateLtfs,
+        name: "create_ltfs",
+        label: "Create LTFS",
+        help: "Create an offline two-partition LTFS image with a plain file tree and verify it. Does not write a cartridge.",
+        fields: &[Source, VolumeId, VolumeName, Destination],
+    },
+    Spec {
+        action: PlanLtfs,
+        name: "plan_ltfs",
+        label: "Plan LTFS update",
+        help: "Preview a new LTFS generation or recovery of the last confirmed pair. Review the change and bytes before applying the returned plan ID.",
+        fields: &[Image, Change, Source, ItemPath, NewPath],
+    },
+    Spec {
+        action: ApplyLtfs,
+        name: "apply_ltfs",
+        label: "Apply LTFS update",
+        help: "Recheck a reviewed plan and create a new LTFS image. Logical deletion retains historical data. Input partitions are never modified.",
+        fields: &[
+            Image,
+            Change,
+            Source,
+            ItemPath,
+            NewPath,
+            PlanId,
+            Destination,
+        ],
     },
     Spec {
         action: CheckUpdate,
@@ -570,20 +582,12 @@ pub fn execute(name: &str, args: Value, access: &Access) -> Result<Outcome, Stri
                     "payload_read": false}),
             )
         }
-        BrowseLtfs | RestoreLtfs | CreateLtfs | PlanLtfs | ApplyLtfs => {
+        BrowseLtfs | RestoreLtfs | RestoreSpannedLtfs | CreateLtfs | PlanLtfs | ApplyLtfs => {
             return image::run(spec.action, input, access);
         }
         InspectLtfs => {
             let xml = access.index_xml(input.index_file.as_deref().unwrap_or_default())?;
-            let index = tapecraft_ltfs::inspect(&xml)?;
-            report(
-                format!(
-                    "LTFS {} · generation {} · {} files · {} bytes",
-                    index.version, index.generation, index.file_count, index.total_bytes
-                ),
-                "ltfs_index_xml",
-                json!(index),
-            )
+            image::inspect(&xml)?
         }
         CopyFiles => files(
             archive::copy_files(&source()?, &destination()?)?,

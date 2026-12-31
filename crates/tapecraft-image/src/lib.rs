@@ -1,7 +1,11 @@
 //! Device-free LTFS volume access. Inputs are two regular SIMH record
 //! captures. No device handle, physical command or implicit repair exists.
+mod attributes;
 mod history;
 mod records;
+mod recovery;
+mod spanned;
+pub use spanned::restore_spanned;
 mod update;
 use history::{Volume, partition, unique_paths};
 use records::{NAMES, Partition};
@@ -86,6 +90,7 @@ pub fn browse(root: &Path, generation: Option<u64>, query: &str, page: u32) -> R
     let volume = Volume::open(root)?;
     let index = volume.selected(generation)?;
     let mut info = volume.describe(index)?;
+    info["ltfs"] = attributes::volume(&volume, index);
     let q = query.to_lowercase();
     let mut items = index
         .entries
@@ -98,6 +103,8 @@ pub fn browse(root: &Path, generation: Option<u64>, query: &str, page: u32) -> R
         "path":e.path,"directory":e.directory,"bytes":e.length,"uid":e.uid,"link":e.symlink,
         "readonly":e.readonly,"open_for_write":e.open_for_write,"modify_time":e.modify_time,
         "extents":e.extents.len(),"attributes":e.xattrs.len(),
+        "ltfs":attributes::object(e),
+        "permission_audit":match annex::permissions(e){Ok(p)=>json!(p),Err(_)=>json!("Unrecognized or invalid permission metadata")},
         "sha256":e.xattrs.iter().find(|a|a.key==HASH).map(|a|String::from_utf8_lossy(&a.value))
     })).collect::<Vec<_>>();
     info["match_count"] = json!(items.len());
@@ -184,7 +191,9 @@ fn extract(parts: &mut [Partition; 2], e: &Entry, file: Option<&mut File>) -> Re
             .ok_or("Extent past end of file.")?,
     )?;
     if let Some(f) = checked.file {
-        f.set_len(e.length).map_err(error)?;
+        use std::io::Seek;
+        let end = f.stream_position().map_err(error)?;
+        f.set_len(end).map_err(error)?;
     }
     let sha = format!("{:x}", checked.hash.finalize());
     if let Some(expected) = e.xattrs.iter().find(|a| a.key == HASH)

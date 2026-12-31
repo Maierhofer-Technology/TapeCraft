@@ -294,3 +294,145 @@ fn bounds_and_odd_record_vectors() {
     let report = browse(&root, None, "", u32::MAX).unwrap();
     assert_eq!(report["preview"], json!([]));
 }
+
+#[test]
+fn attributes_distinguish_label_index_and_object_and_remain_passive() {
+    let (_dir, src, root) = fixture();
+    let mut full = Volume::open(&root).unwrap().head().clone();
+    full.generation = 3;
+    full.creator = "Independent example".into();
+    full.comment = Some("Checkpoint".into());
+    full.allow_policy_update = Some(false);
+    full.policy = Some(Policy {
+        size: 0,
+        names: vec!["*".into()],
+    });
+    let root_dir = full.entries.iter_mut().find(|e| e.path.is_empty()).unwrap();
+    root_dir.xattrs = vec![
+        Xattr {
+            key: "ltfs.mediaPool.name".into(),
+            value: b"Lab".to_vec(),
+            binary: false,
+        },
+        Xattr {
+            key: "ltfs.mediaPool.uuid".into(),
+            value: b"acabf0a3-4ee3-40c4-8fab-ef7194716ce1".to_vec(),
+            binary: false,
+        },
+        Xattr {
+            key: "ltfs.driveCaptureDump".into(),
+            value: b"true".to_vec(),
+            binary: false,
+        },
+    ];
+    let entry = full.entries.iter_mut().find(|e| e.path == "first").unwrap();
+    entry.backup_time = "2021-01-02T03:04:05.000000000Z".into();
+    entry.access_time = "2022-01-02T03:04:05.000000000Z".into();
+    entry.readonly = true;
+    finish(&root, &mut full);
+    let response = browse(&root, None, "first", 1).unwrap();
+    let v = &response["ltfs"];
+    assert_eq!(v["ltfs.indexCreator"], "Independent example");
+    assert_ne!(v["ltfs.indexCreator"], v["ltfs.labelCreator"]);
+    assert_eq!(v["ltfs.driveEncryptionState"], "unknown");
+    assert_eq!(v["ltfs.partitionMap"], "I:a,D:b");
+    assert_eq!(v["ltfs.indexType"], "Full");
+    assert_eq!(v["ltfs.indexPreviousIncremental"], "z:0");
+    assert_eq!(v["ltfs.indexGeneration"], 3);
+    assert_eq!(v["ltfs.policyMaxFileSize"], 0);
+    assert_eq!(v["ltfs.mediaPool.name"], "Lab");
+    assert!(v.get("ltfs.driveCaptureDump").is_none());
+    let file = &response["preview"][0]["ltfs"];
+    assert_eq!(file["ltfs.partition"], "b");
+    assert_eq!(file["ltfs.startblock"], 4);
+    assert_ne!(file["ltfs.backupTime"], file["ltfs.accessTime"]);
+    assert!(
+        plan(
+            &root,
+            &Change {
+                kind: "delete",
+                source: None,
+                item_path: "first",
+                new_path: ""
+            }
+        )
+        .is_err()
+    );
+    let updated = _dir.path().join("updated");
+    advance(&root, &append(&src, "week"), &updated);
+    let updated = browse(&updated, None, "", 1).unwrap();
+    assert_eq!(updated["ltfs"]["ltfs.policyMaxFileSize"], 0);
+    assert_eq!(
+        updated["ltfs"]["ltfs.mediaPool.uuid"],
+        v["ltfs.mediaPool.uuid"]
+    );
+}
+
+#[test]
+fn two_deltas_move_a_file_then_trim_it_without_changing_shared_records() {
+    let (dir, _, root) = fixture();
+    let mut full = Volume::open(&root).unwrap().head().clone();
+    let mut delta = full.clone();
+    delta.generation = 2;
+    delta.incremental = true;
+    delta.allow_policy_update = None;
+    let mut moved = full
+        .entries
+        .iter()
+        .find(|e| e.path == "first")
+        .unwrap()
+        .clone();
+    moved.path = "renamed".into();
+    let nav = Entry {
+        directory: true,
+        delta: Some(Delta {
+            contents: true,
+            ..Delta::default()
+        }),
+        ..Entry::default()
+    };
+    delta.entries = vec![
+        nav.clone(),
+        Entry {
+            path: "first".into(),
+            deleted: true,
+            ..Entry::default()
+        },
+        moved.clone(),
+    ];
+    add_index(&root, 1, &mut delta);
+    delta.previous_incremental = Some(delta.location);
+    delta.generation = 3;
+    moved.length = 5;
+    moved.extents[0].byte_count = 5;
+    moved.xattrs.clear();
+    delta.entries = vec![nav, moved.clone()];
+    add_index(&root, 1, &mut delta);
+    full.generation = 4;
+    full.previous_incremental = Some(delta.location);
+    full.entries.retain(|e| e.path != "first");
+    full.entries.push(moved.clone());
+    let mut owner = moved;
+    owner.uid = full.highest_uid + 1;
+    full.highest_uid += 1;
+    owner.path = "shared".into();
+    full.entries.push(owner);
+    finish(&root, &mut full);
+    let third = browse(&root, Some(3), "", 1).unwrap();
+    assert_eq!(third["ltfs"]["ltfs.indexType"], "Incr");
+    assert_eq!(third["ltfs"]["ltfs.incrIndexCount"], 2);
+    assert_eq!(
+        browse(&root, None, "", 1).unwrap()["ltfs"]["ltfs.incrIndexCount"],
+        0
+    );
+    for (n, item, bytes) in [
+        (1, "first", "first payload"),
+        (2, "renamed", "first payload"),
+        (3, "renamed", "first"),
+        (4, "shared", "first"),
+    ] {
+        let out = dir.path().join(format!("v{n}"));
+        restore(&root, Some(n), item, &out).unwrap();
+        assert_eq!(fs::read(out.join(item)).unwrap(), bytes.as_bytes());
+    }
+}

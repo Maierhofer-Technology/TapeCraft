@@ -7,6 +7,7 @@ pub mod annex;
 mod decode;
 mod encode;
 mod model;
+mod placement;
 mod text;
 mod xmltree;
 

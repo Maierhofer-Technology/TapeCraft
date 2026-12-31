@@ -1,4 +1,4 @@
-//! LTFS Full Index metadata and one initial-session layout (SNIA 2.5.1).
+//! LTFS metadata, coherency and the initial direct-session layout (SNIA 2.5.1).
 //! No device or filesystem I/O. Payload verification belongs to the caller.
 
 use serde::Serialize;
@@ -65,7 +65,12 @@ pub fn inspect(xml: &[u8]) -> Result<Index, String> {
     let mut scan = scanner(xml)?;
     let (tag, attrs) = scan.child()?.ok_or(INVALID)?;
     match tag.as_str() {
-        "ltfsincrementalindex" => return Err("Incremental LTFS indexes are unsupported.".into()),
+        "ltfsincrementalindex" => {
+            return Err(
+                "Incremental index requires a complete LTFS preface and valid change records."
+                    .into(),
+            );
+        }
         "ltfsindex" => (),
         _ => return Err("Expected an LTFS Full Index.".into()),
     }

@@ -298,6 +298,7 @@ struct Prepared {
 
 fn assemble(previous: Option<&mut Volume>, mut index: Index, change: &Change) -> Result<Prepared> {
     let inputs = Incoming::gather(change)?;
+    let original = previous.as_ref().map(|vol| vol.root.clone());
     let mut prefixes = [String::new(), String::new()];
     let mut ends = [0u64; 2];
     let (a, b, ip, dp, block) = if let Some(vol) = previous {
@@ -357,6 +358,8 @@ fn assemble(previous: Option<&mut Volume>, mut index: Index, change: &Change) ->
         index.uuid,
         index.generation,
         prefixes,
+        original,
+        change.source,
         change.kind,
         change.item_path,
         change.new_path,
@@ -556,20 +559,7 @@ pub fn create(source: &Path, id: &str, name: &str, dest: &Path) -> Result<Value>
     emit(Origin::New { label, id }, &change, prepared, dest)
 }
 
-fn next(volume: &mut Volume, change: &Change) -> Result<Prepared> {
-    if !volume.consistent {
-        return Err("No update allowed on an inconsistent LTFS pair.".into());
-    }
-    if !matches!(
-        change.kind,
-        "append" | "add" | "replace" | "rename" | "delete"
-    ) {
-        return Err("Unknown LTFS operation.".into());
-    }
-    let mut index = volume.head().clone();
-    if index.locked {
-        return Err("Locked volume cannot be updated.".into());
-    }
+pub(super) fn verify_history(volume: &mut Volume) -> Result<usize> {
     // Check each unique historical hash and mapping once, even when the
     // file was logically deleted. Byte-for-byte copying alone cannot spot
     // payload corruption that predates the plan.
@@ -588,17 +578,38 @@ fn next(volume: &mut Volume, change: &Change) -> Result<Prepared> {
             }
         }
     }
+    Ok(seen.len())
+}
+
+fn next(volume: &mut Volume, change: &Change) -> Result<Prepared> {
+    if !volume.consistent {
+        return Err("No update allowed on an inconsistent LTFS pair.".into());
+    }
+    if !matches!(
+        change.kind,
+        "append" | "add" | "replace" | "rename" | "delete"
+    ) {
+        return Err("Unknown LTFS operation.".into());
+    }
+    let mut index = volume.head().clone();
+    if index.locked {
+        return Err("Locked volume cannot be updated.".into());
+    }
+    let verified = verify_history(volume)?;
     index.generation = index
         .generation
         .checked_add(1)
         .ok_or("Generation exhausted.")?;
     let mut prepared = assemble(Some(volume), index, change)?;
-    prepared.details["verified_historical_hashes"] = json!(seen.len());
+    prepared.details["verified_historical_hashes"] = json!(verified);
     Ok(prepared)
 }
 
 pub fn plan(root: &Path, change: &Change) -> Result<Value> {
     let mut volume = Volume::open(root)?;
+    if change.kind == "recover" {
+        return super::recovery::recover(&mut volume, change, None);
+    }
     let prepared = next(&mut volume, change)?;
     let projected = parse_index(&prepared.xml[0])?;
     let mut info = volume.describe(&projected)?;
@@ -615,6 +626,9 @@ pub fn apply(root: &Path, change: &Change, id: &str, dest: &Path) -> Result<Valu
         return Err("Supply the plan ID from a reviewed LTFS update.".into());
     }
     let mut volume = Volume::open(root)?;
+    if change.kind == "recover" {
+        return super::recovery::recover(&mut volume, change, Some((id, dest)));
+    }
     let prepared = next(&mut volume, change)?;
     if prepared.details["plan_id"] != id {
         return Err("LTFS plan changed. Review a new plan before applying.".into());

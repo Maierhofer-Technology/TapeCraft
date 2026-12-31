@@ -80,6 +80,7 @@ pub(crate) struct Volume {
     pub parts: [Partition; 2],
     pub consistent: bool,
     pub states: BTreeMap<u64, Index>,
+    pub increments: BTreeMap<u64, usize>,
     pub id: String,
     pub root: PathBuf,
 }
@@ -112,6 +113,8 @@ impl Volume {
         }
         let mut states = BTreeMap::<u64, Index>::new();
         let mut fulls = Vec::new();
+        let mut increments = BTreeMap::new();
+        let mut streak = 0;
         let mut last_delta = None;
         let mut entry_budget = 500_000usize;
         let mut history_budget = 256 * 1024 * 1024usize;
@@ -134,8 +137,11 @@ impl Volume {
                         return Err("Broken LTFS data partition back pointer.".into());
                     }
                     if x.incremental {
+                        streak += 1;
+                        increments.insert(n, streak);
                         last_delta = Some(x.location);
                     } else {
+                        streak = 0;
                         last_delta = None;
                         fulls.push((n, x.location));
                     }
@@ -233,6 +239,7 @@ impl Volume {
             parts,
             consistent,
             states,
+            increments,
             id,
             root,
         })

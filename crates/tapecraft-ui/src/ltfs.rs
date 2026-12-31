@@ -6,6 +6,7 @@ pub(super) fn is_offline(action: Action) -> bool {
         action,
         Action::BrowseLtfs
             | Action::RestoreLtfs
+            | Action::RestoreSpannedLtfs
             | Action::CreateLtfs
             | Action::PlanLtfs
             | Action::ApplyLtfs
@@ -18,6 +19,8 @@ pub(super) struct Inputs {
     pub generation: String,
     pub query: String,
     pub restore_path: String,
+    pub spanned_root: String,
+    pub spanned_path: String,
     pub create_source: String,
     pub change: Change,
     pub source: String,
@@ -35,6 +38,7 @@ pub(super) enum Change {
     Replace,
     Rename,
     Delete,
+    Recover,
 }
 
 impl Change {
@@ -45,6 +49,7 @@ impl Change {
             Self::Replace => "replace",
             Self::Rename => "rename",
             Self::Delete => "delete",
+            Self::Recover => "recover",
         }
     }
 
@@ -54,10 +59,28 @@ impl Change {
 }
 
 impl Inputs {
+    fn set_change(&mut self, change: Change) {
+        self.change = change;
+        self.source.clear();
+        self.item_path.clear();
+        self.new_path.clear();
+        self.pending = None;
+    }
+
     fn valid_generation(&self) -> bool {
         self.generation.is_empty()
             || (matches!(self.generation.as_bytes().first(), Some(b'1'..=b'9'))
                 && self.generation.parse::<u64>().is_ok())
+    }
+
+    fn valid_spanned_path(&self) -> bool {
+        let path = &self.spanned_path;
+        !path.trim().is_empty()
+            && !std::path::Path::new(path).is_absolute()
+            && !path.split('/').any(|p| matches!(p, "" | "." | ".."))
+            && !path
+                .rsplit_once("-LTFSseg")
+                .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     }
 
     pub fn field(&mut self, ui: &mut Ui, action: Action, field: Field) -> bool {
@@ -71,6 +94,7 @@ impl Inputs {
                         (Change::Replace, "Replace file"),
                         (Change::Rename, "Rename"),
                         (Change::Delete, "Delete"),
+                        (Change::Recover, "Recover pair"),
                     ] {
                         ui.selectable_value(&mut selected, change, label);
                     }
@@ -78,10 +102,7 @@ impl Inputs {
                 if selected == self.change {
                     return false;
                 }
-                self.change = selected;
-                self.source.clear();
-                self.item_path.clear();
-                self.new_path.clear();
+                self.set_change(selected);
                 return true;
             }
             Field::Generation => (
@@ -99,12 +120,18 @@ impl Inputs {
                 &mut self.restore_path,
                 "Leave empty to restore the entire generation",
             ),
+            Field::ItemPath if action == Action::RestoreSpannedLtfs => (
+                "Original relative file path",
+                &mut self.spanned_path,
+                "Projects/film.mov",
+            ),
             Field::ItemPath => {
                 let (title, hint) = match self.change {
                     Change::Append => ("New folder path", "2027-W01"),
                     Change::Add => ("New file path", "2027-W01/report.pdf"),
                     Change::Replace => ("Existing file path", "2027-W01/report.pdf"),
                     Change::Rename | Change::Delete => ("Existing file or folder path", "2027-W01"),
+                    Change::Recover => return false,
                 };
                 (title, &mut self.item_path, hint)
             }
@@ -128,6 +155,15 @@ impl Inputs {
                 "Enter a positive generation number or leave it empty.",
             );
         }
+        if action == Action::RestoreSpannedLtfs
+            && !self.spanned_path.is_empty()
+            && !self.valid_spanned_path()
+        {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                "Enter the original relative path without the -LTFSsegN suffix.",
+            );
+        }
         changed
     }
 }
@@ -136,6 +172,14 @@ impl Tab {
     pub(super) fn plan_id(&self) -> Option<&str> {
         self.form.ltfs.pending.as_ref()?;
         let result = self.outcome.as_ref()?.as_ref().ok()?;
+        if self.form.ltfs.change == Change::Recover
+            && (result.details["change"] != "recover"
+                || !result.details["generation"].is_u64()
+                || !result.details["excluded_bytes"].is_u64()
+                || !result.details["required_bytes"].is_u64())
+        {
+            return None;
+        }
         result.details["plan_id"].as_str().filter(|id| {
             id.len() == 64
                 && id
@@ -155,10 +199,21 @@ impl Tab {
         match self.active {
             Action::BrowseLtfs => has_image && inputs.valid_generation(),
             Action::RestoreLtfs => has_image && inputs.valid_generation() && new_output,
+            Action::RestoreSpannedLtfs => {
+                std::path::Path::new(&inputs.spanned_root).is_absolute()
+                    && inputs.valid_spanned_path()
+                    && new_output
+            }
             Action::CreateLtfs => {
                 !inputs.create_source.trim().is_empty()
                     && core::validate_volume(&self.form.volume_id, &self.form.volume_name).is_ok()
                     && new_output
+            }
+            Action::PlanLtfs if inputs.change == Change::Recover => {
+                has_image
+                    && inputs.source.is_empty()
+                    && inputs.item_path.is_empty()
+                    && inputs.new_path.is_empty()
             }
             Action::PlanLtfs => {
                 has_image
@@ -180,7 +235,13 @@ impl Tab {
         let mut next = None;
         card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(item.help);
+            if matches!(action, Action::PlanLtfs | Action::ApplyLtfs)
+                && self.form.ltfs.change == Change::Recover
+            {
+                ui.label("Recovery requires an incomplete pair with an earlier confirmed generation.");
+            } else {
+                ui.label(item.help);
+            }
             if review {
                 if ui.add_enabled(self.job.is_none(), Button::new("Back to plan")).clicked() {
                     next = Some(Next::Edit);
@@ -206,11 +267,16 @@ impl Tab {
                     self.form.ltfs.pending = None;
                     self.outcome = None;
                 }
-                if action == Action::PlanLtfs {
+                if matches!(action, Action::PlanLtfs | Action::ApplyLtfs) && self.form.ltfs.change == Change::Recover {
+                    ui.label(caption(ui, "TapeCraft checks both partition prefixes through the last confirmed index pair and copies them into a new folder. The original files stay intact."));
+                } else if action == Action::PlanLtfs {
                     ui.label(caption(ui, "Use paths relative to the LTFS root. The plan describes a new copy. No files are changed yet."));
                 }
                 if action == Action::RestoreLtfs {
                     ui.label(caption(ui, "A selected file or folder keeps its name. Restoring a folder includes its contents."));
+                }
+                if action == Action::RestoreSpannedLtfs {
+                    ui.label(caption(ui, "Include only distinct volume folders, each with index.tap and data.tap. Each volume must have a consistent latest generation."));
                 }
                 if item.writes() {
                     ui.label(caption(ui, "Choose a new destination folder. TapeCraft stores these files without encryption."));
@@ -255,6 +321,9 @@ impl Tab {
                         }
                     }
                     Action::RestoreLtfs => detail(ui, "Restored files", &self.form.destination),
+                    Action::RestoreSpannedLtfs => {
+                        detail(ui, "Destination folder", &self.form.destination)
+                    }
                     _ => {}
                 }
             });
@@ -276,6 +345,10 @@ impl Tab {
                 self.form.destination_error = None;
             }
             Next::Review => (),
+            Next::Recover => {
+                self.select(Action::PlanLtfs);
+                self.form.ltfs.set_change(Change::Recover);
+            }
             Next::Edit => self.select(Action::PlanLtfs),
             Next::OpenCopy => {
                 self.form.ltfs.image = self.form.destination.clone();
@@ -304,6 +377,7 @@ impl Tab {
 
 enum Next {
     Review,
+    Recover,
     Edit,
     OpenCopy,
     Page(u32),
@@ -322,9 +396,33 @@ fn detail(ui: &mut Ui, label: &str, value: &str) {
     });
 }
 
+fn attributes(ui: &mut Ui, details: &Value) {
+    if let Some(values) = details["ltfs"].as_object() {
+        ui.collapsing("LTFS attributes", |ui| {
+            for (name, value) in values {
+                if !value.is_null() {
+                    detail(
+                        ui,
+                        name,
+                        &value
+                            .as_str()
+                            .map_or_else(|| value.to_string(), str::to_owned),
+                    );
+                }
+            }
+            if let Some(acl) = details
+                .get("permission_audit")
+                .filter(|a| a.as_array().is_none_or(|v| !v.is_empty()))
+            {
+                detail(ui, "Recorded permissions", &acl.to_string());
+            }
+        });
+    }
+}
 fn describe(ui: &mut Ui, out: &Outcome) {
     let details = &out.details;
     ui.strong(&out.summary);
+    attributes(ui, details);
     if let Some(files) = details["restored_files"].as_u64() {
         ui.horizontal_wrapped(|ui| {
             ui.label(if files == 1 {
@@ -335,17 +433,34 @@ fn describe(ui: &mut Ui, out: &Outcome) {
             if let Some(bytes) = details["restored_bytes"].as_u64() {
                 ui.label(format!("{bytes} B restored"));
             }
-            if details["readback_verified"] == true {
-                ui.label("Destination readback verified");
-            }
-            if let Some(n) = details["verified_index_hashes"].as_u64() {
-                ui.label(if n == 1 {
-                    "1 index hash checked".into()
-                } else {
-                    format!("{n} index hashes checked")
-                });
-            }
         });
+    }
+    if details["readback_verified"] == true {
+        ui.label("Destination readback verified");
+    }
+    for (field, singular, plural) in [
+        ("verified_index_hashes", "index hash", "index hashes"),
+        (
+            "verified_historical_hashes",
+            "historical hash",
+            "historical hashes",
+        ),
+        ("verified_new_files", "new file", "new files"),
+    ] {
+        if let Some(n) = details[field].as_u64() {
+            let label = if n == 1 { singular } else { plural };
+            ui.label(format!("{n} {label} checked"));
+        }
+    }
+    if let (Some(segments), Some(volumes)) = (
+        details["segment_count"].as_u64(),
+        details["volume_count"].as_u64(),
+    ) {
+        ui.label(format!("{segments} segments across {volumes} volumes"));
+        if let Some(hash) = details["sha256"].as_str() {
+            detail(ui, "Restored SHA-256", hash);
+        }
+    } else if details["restored_files"].is_number() && details["volume_uuid"].is_string() {
         ui.separator();
         ui.label(caption(ui, "Source volume"));
     }
@@ -354,6 +469,27 @@ fn describe(ui: &mut Ui, out: &Outcome) {
     }
     if let Some(warning) = details["warning"].as_str().filter(|s| !s.is_empty()) {
         ui.colored_label(ui.visuals().warn_fg_color, warning);
+    }
+    if details["change"] == "recover" {
+        if let Some(n) = details["generation"].as_u64() {
+            ui.strong(format!("Last confirmed generation {n}"));
+        }
+        if let Some(bytes) = details["excluded_bytes"].as_u64() {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!("{bytes} B excluded from the copy"),
+            );
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (file, key) in [
+                ("index.tap", "index_partition_bytes"),
+                ("data.tap", "data_partition_bytes"),
+            ] {
+                if let Some(n) = details[key].as_u64() {
+                    ui.label(format!("{file} · {n} B retained"));
+                }
+            }
+        });
     }
     ui.horizontal_wrapped(|ui| {
         if let Some(consistent) = details["consistent"].as_bool() {
@@ -428,6 +564,9 @@ fn describe(ui: &mut Ui, out: &Outcome) {
 fn browse(ui: &mut Ui, details: &Value, form: &Form) -> Option<Next> {
     let mut next = None;
     let selected = details["generation"].as_u64()?;
+    if details["consistent"] == false && ui.button("Review recovery options…").clicked() {
+        next = Some(Next::Recover);
+    }
     if let Some(history) = details["generations"].as_array() {
         ui.horizontal_wrapped(|ui| {
             ui.label(caption(ui, "Browse generation"));
@@ -503,6 +642,7 @@ fn browse(ui: &mut Ui, details: &Value, form: &Form) -> Option<Next> {
                 ui.label(caption(ui, "Index SHA-256")).on_hover_text(sha);
             }
         });
+        ui.push_id(path, |ui| attributes(ui, row));
     }
     next
 }
