@@ -2,7 +2,6 @@
 """Synthetic LTFS interchange on Linux. No device or input path arguments."""
 import base64
 import contextlib
-import unicodedata
 import hashlib
 import json
 import os
@@ -13,6 +12,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
+import xml.etree.ElementTree as ET
 
 APP = Path(__file__).resolve().parents[1] / "target/debug/tapecraft"
 PARTITIONS = ("index.tap", "data.tap")
@@ -93,11 +94,19 @@ def to_pair(cart, pair):
         require(items == records(pair / name), "SIMH objects changed")
 
 
-def run(operation, **fields):
+def run(operation, *, rejection=None, **fields):
     result = subprocess.run([APP, "run", operation, json.dumps(fields, default=str)],
                             capture_output=True, text=True, timeout=30)
+    if rejection:
+        require(result.returncode > 0 and rejection in result.stderr,
+                f"expected {rejection} from {operation}, got {result.stderr[-500:]}")
+        return
     require(result.returncode == 0, f"{operation}: {result.stderr[-500:]} {result.stdout[:300]}")
     return json.loads(result.stdout)["details"]
+
+
+class InterruptedTail(Exception):
+    """Pinned peer rejected an unconfirmed Incremental Index at EOD."""
 
 
 @contextlib.contextmanager
@@ -119,10 +128,18 @@ def mounted(cart, writable):
                 if mount.is_mount() or proc.poll() is not None:
                     break
                 time.sleep(.1)
+            if not mount.is_mount() and proc.poll() not in (0, None):
+                log.seek(0)
+                report = log.read()
+                if all(code in report for code in (
+                        "LTFS17017E", "ltfsincrementalindex", "LTFS11220E", "LTFS11027E")):
+                    raise InterruptedTail
             require(mount.is_mount() and proc.poll() is None, "no live FUSE mount")
             yield mount
             subprocess.run(["fusermount", "-u", mount], check=True, timeout=30)
             require(proc.wait(timeout=45) == 0, "ltfs failed during close")
+        except InterruptedTail:
+            raise
         except BaseException:
             if mount.is_mount():
                 subprocess.run(["fusermount", "-u", mount], timeout=30)
@@ -136,10 +153,17 @@ def mounted(cart, writable):
 
 def snapshot(root):
     entries = {}
+    remaining = 8 * 1024 * 1024
     for path in root.rglob("*"):
-        require(not path.is_symlink(), "unexpected link")
-        entries[unicodedata.normalize("NFC", path.relative_to(root).as_posix())] = (
-            None if path.is_dir() else hashlib.sha256(path.read_bytes()).hexdigest())
+        key = unicodedata.normalize("NFC", path.relative_to(root).as_posix())
+        require(key not in entries and len(entries) < LIMIT, "duplicate path or unexpected tree")
+        require(not path.is_symlink() and (path.is_dir() or path.is_file()), "unexpected type")
+        if path.is_dir():
+            entries[key] = None
+        else:
+            remaining -= path.stat().st_size
+            require(remaining >= 0, "oversized fixture")
+            entries[key] = hashlib.sha256(path.read_bytes()).hexdigest()
     return entries
 
 
@@ -149,18 +173,25 @@ def verify(tree, expected):
     print(f"Matched {len(actual)} paths and all file digests")
 
 
-def fixture(root):
+def fixture(root, sparse=False):
     (root / "nested/empty").mkdir(parents=True)
     (root / "nested/Grüße & 茶.txt").write_bytes("TapeCraft → LTFS\n".encode())
     (root / "zero").touch()
     (root / "blocks.bin").write_bytes(bytes(range(256)) * 4096 + b"odd")
+    if sparse:
+        with (root / "ranges").open("xb") as writer:
+            writer.write(b"abc")
+            writer.seek(524300)
+            writer.write(b"xyz")
 
 
-def restore(pair, generation, expected):
+def restore(pair, generation, expected, version="2.4.0"):
     info = run("browse_ltfs", image=pair, generation="", query="", page=1)
     print("TapeCraft", info["version"], info["volume_id"], info["volume_name"],
           info["generations"], info["consistent"])
     require(info["consistent"] and info["generation"] == generation, "unexpected generation")
+    require(info["generations"] == list(range(1, generation + 1)), "lost history")
+    require(info["version"] == info["ltfs"]["ltfs.labelVersion"] == version, "wrong XML version")
     require(info["volume_id"] == "SYN001" and info["volume_name"] == "Synthetic", "wrong label")
     out = pair.with_suffix(".restore")
     run("restore_ltfs", image=pair, generation="", item_path="", destination=out)
@@ -216,18 +247,29 @@ def worker(root, operation, payload):
         require(not out.returncode, out.stderr[-900:])
         readable(cart)
         with mounted(cart, True) as tree:
-            fixture(tree)
+            fixture(tree, sparse=True)
+            os.setxattr(tree / "ranges", "user.fixture", b"metadata")
     else:
-        require(operation in ("read", "append"), "unknown reference operation")
+        require(operation in ("read", "append", "interrupted"), "unknown reference operation")
         unpack(root / "pair", payload)
         to_cart(root / "pair", cart)
         configure(cart)
         if operation == "append":
             with mounted(cart, True) as tree:
-                (tree / "added.txt").write_bytes(b"reference")
+                with (tree / "added.txt").open("xb") as writer:
+                    writer.write(b"reference")
     readable(cart)
+    if operation == "interrupted":
+        try:
+            with mounted(cart, False):
+                raise ValueError("peer accepted the interrupted volume, review its behavior")
+        except InterruptedTail:
+            return {"rejected_incremental_tail": True}
     with mounted(cart, False) as tree:
         files = snapshot(tree)
+        if "ranges" in files:
+            require(os.getxattr(tree / "ranges", "user.fixture") == b"metadata",
+                    "lost reference extended attribute")
     if operation == "read":
         return {"files": files}
     to_pair(cart, root / "output")
@@ -246,15 +288,60 @@ def reference(operation, expected, pair=None, dest=None):
     else:
         with tempfile.TemporaryDirectory(dir="/tmp") as name:
             reply = worker(Path(name), operation, payload)
+    if operation == "interrupted":
+        require(reply == {"rejected_incremental_tail": True}, "unexpected mount result")
+        print("Peer rejected unclosed incremental tail (LTFS17017E, LTFS11220E, LTFS11027E)")
+        return
     require(reply["files"] == expected, f"reference paths or hashes differ: {reply['files']}")
     print(f"Reference {operation} verified {len(expected)} paths after remount")
     if dest:
         unpack(dest, reply["pair"])
 
 
+def full_index(pair):
+    # Independent assertions on the last Full Index. Never rewrite any XML.
+    frames = records(pair / "index.tap")
+    require(frames[-1] is None and frames[-2] is not None, "missing final index")
+    start = len(frames) - 2
+    while start > 0 and frames[start - 1] is not None:
+        start -= 1
+    return ET.fromstring(b"".join(frames[start:-1]))
+
+
+def version_boundary(root, source, expected):
+    pair, mixed = root / "newer", root / "lower"
+    run("create_ltfs", source=source, volume_id="SYN001", volume_name="Synthetic",
+        xml_version="2.5.0", destination=pair)
+    restore(pair, 1, expected, "2.5.0")
+    reference("read", expected, pair)
+    reference("append", {**expected, "added.txt": hashlib.sha256(b"reference").hexdigest()},
+              pair, mixed)
+    head = full_index(mixed)
+    require(head.get("version") == "2.4.0"
+            and ET.fromstring(records(mixed / "index.tap")[2]).get("version") == "2.5.0",
+            "peer version behavior changed, reassess compatibility")
+    run("browse_ltfs", image=mixed, generation="", query="", page=1, rejection="below label")
+    print("Confirmed rejection of a peer 2.4.0 update below a 2.5.0 label")
+
+
+def check_damage(root, copy):
+    bad = root / "damaged"
+    unpack(bad, pack(copy))
+    path = bad / "data.tap"
+    image = bytearray(path.read_bytes())
+    offset = image.rindex(bytes(range(256)) * 2)
+    image[offset] ^= 1
+    path.write_bytes(image)
+    out = root / "incomplete"
+    run("restore_ltfs", image=bad, generation="", item_path="", destination=out,
+        rejection="SHA-256 mismatch")
+    require(not out.exists(), "corrupt destination published")
+    print("Corrupt payload rejected without publishing a destination")
+
+
 def interchange(root, first):
     source, pair = root / "source", root / "pair"
-    fixture(source)
+    fixture(source, sparse=first == "reference")
     expected = snapshot(source)
     if first == "reference":
         reference("create", expected, dest=pair)
@@ -266,13 +353,23 @@ def interchange(root, first):
         generation = 1
 
     info = restore(pair, generation, expected)
+    historical = {generation: expected.copy()}
+    if first == "reference":
+        entry = next(e for e in info["preview"] if e["path"] == "ranges")
+        require(entry["extents"] == 2 and entry["attributes"] > 0, f"missing ranges: {entry}")
+        extents = full_index(pair).findall(".//file[name='ranges']/extentinfo/extent")
+        require([(int(e.findtext("fileoffset")), int(e.findtext("bytecount")))
+                 for e in extents] == [(0, 3), (524300, 3)], "missing hole")
+        print("Two disjoint extents, a hole and an extended attribute verified")
     if first == "tapecraft":
+        version_boundary(root, source, expected)
         expected["added.txt"] = hashlib.sha256(b"reference").hexdigest()
         reference("append", expected, pair, root / "mixed")
         pair = root / "mixed"
         generation += 1
         next_info = restore(pair, generation, expected)
         require(next_info["volume_uuid"] == info["volume_uuid"], "UUID changed")
+        historical[generation] = expected.copy()
     copy = root / "copy"
     append(pair, source, copy)
     expected.update({f"week/{k}": v for k, v in snapshot(source).items()})
@@ -280,6 +377,47 @@ def interchange(root, first):
     final = restore(copy, generation + 1, expected)
     require(final["volume_uuid"] == info["volume_uuid"], "volume identity changed")
     reference("read", expected, copy)
+    if first == "reference":
+        historical[generation + 1] = expected.copy()
+        expected["added.txt"] = hashlib.sha256(b"reference").hexdigest()
+        fourth = root / "fourth"
+        reference("append", expected, copy, fourth)
+        recent = restore(fourth, 4, expected)
+        require(recent["volume_uuid"] == info["volume_uuid"], "fourth generation changed UUID")
+        copy = fourth
+    for number, old in historical.items():
+        dest = root / f"past-{number}"
+        run("restore_ltfs", image=copy, generation=str(number), item_path="", destination=dest)
+        verify(dest, old)
+    check_damage(root, copy)
+
+
+def checkpoints(root):
+    # This producer uses the public Rust codec to exercise Annex H.2.
+    # It does not depend on, or modify, anything from the peer.
+    subprocess.run(["cargo", "test", "--quiet", "--offline", "--locked",
+                    "-p", "tapecraft-image", "--lib", "--", "--ignored",
+                    "reference_checkpoints"], cwd=APP.parents[2],
+                   env={**os.environ, "TAPECRAFT_FIXTURE_ROOT": str(root)}, check=True)
+    closed, interrupted = root / "closed", root / "interrupted"
+    expected = {"first": hashlib.sha256(b"first payload").hexdigest()}
+    restore(closed, 3, expected, "2.5.0")
+    reference("read", expected, closed)
+    result = run("browse_ltfs", image=interrupted, generation="", query="", page=1)
+    require(not result["consistent"] and result["generations"] == [1],
+            "interruption promoted an unconfirmed change")
+    original = pack(interrupted)
+    reference("interrupted", None, interrupted)
+    recovered = root / "recovered"
+    fields = dict(change="recover", image=interrupted, source="", item_path="", new_path="")
+    plan = run("plan_ltfs", **fields)
+    require(plan["generation"] == 1 and plan["excluded_bytes"] > 0, "unexpected recovery plan")
+    run("apply_ltfs", **fields, plan_id=plan["plan_id"], destination=recovered)
+    require(original == pack(interrupted), "recovery changed original bytes")
+    expected["empty"] = None
+    restore(recovered, 1, expected, "2.5.0")
+    reference("read", expected, recovered)
+    print("Confirmed peer read after recovery to a separate earlier checkpoint")
 
 
 def main():
@@ -300,6 +438,8 @@ def main():
                 print(producer, "failed:", error)
                 failures.append(producer)
     require(not failures, f"Failed first writers: {failures}")
+    with tempfile.TemporaryDirectory() as directory:
+        checkpoints(Path(directory).resolve())
 
 
 if __name__ == "__main__":

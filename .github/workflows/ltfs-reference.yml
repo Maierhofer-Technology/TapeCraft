@@ -13,6 +13,8 @@ jobs:
   file-backend:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v6
         with:
@@ -31,6 +33,6 @@ jobs:
           echo "$RUNNER_TEMP/tools/sbin" >>"$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$RUNNER_TEMP/tools/lib" >>"$GITHUB_ENV"
       - name: Build TapeCraft
-        run: CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked --quiet
+        run: cargo build --locked --quiet
       - name: Exchange synthetic media with the reference
         run: python3 -u scripts/check-reference.py
