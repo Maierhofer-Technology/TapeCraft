@@ -920,3 +920,5 @@ fn guide_remains_available_before_connecting_a_card() {
     assert!(fields.iter().any(|(s, _)| s == "Check the slot"));
     assert!(desktop.tabs[0].setup_job.is_none());
 }
+
+mod ltfs_files;

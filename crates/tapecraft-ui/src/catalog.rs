@@ -137,27 +137,29 @@ pub(super) enum Navigation {
     Export(String),
 }
 
-pub(super) fn results(ui: &mut Ui, out: &Outcome, form: &Form) -> Option<Navigation> {
-    ui.strong(&out.summary);
-    let mut navigation = None;
+pub(super) fn pager(ui: &mut Ui, form: &Form, more: bool) -> Option<u32> {
+    let mut offset = None;
     ui.horizontal_wrapped(|ui| {
         if ui
             .add_enabled(form.page_offset > 0, Button::new("Previous page"))
             .clicked()
         {
-            navigation = form.page_offset.checked_sub(1).map(Navigation::Page);
+            offset = form.page_offset.checked_sub(1);
         }
         ui.label(format!("Page {}", form.page()));
         if ui
-            .add_enabled(
-                form.page() < u32::MAX && out.details["truncated"] == true,
-                Button::new("Next page"),
-            )
+            .add_enabled(form.page() < u32::MAX && more, Button::new("Next page"))
             .clicked()
         {
-            navigation = form.page_offset.checked_add(1).map(Navigation::Page);
+            offset = form.page_offset.checked_add(1);
         }
     });
+    offset
+}
+
+pub(super) fn results(ui: &mut Ui, out: &Outcome, form: &Form) -> Option<Navigation> {
+    ui.strong(&out.summary);
+    let mut navigation = pager(ui, form, out.details["truncated"] == true).map(Navigation::Page);
     if let Some(rows) = out.details["preview"].as_array() {
         for row in rows {
             ui.separator();

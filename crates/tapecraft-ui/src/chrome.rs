@@ -164,6 +164,19 @@ impl Tab {
                 }
             });
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(caption(ui, "Offline LTFS files"));
+            for action in [Action::BrowseLtfs, Action::CreateLtfs, Action::PlanLtfs] {
+                let item = spec(action);
+                if ui
+                    .add_enabled(self.job.is_none(), Button::new(format!("{}…", item.label)))
+                    .on_hover_text(item.help)
+                    .clicked()
+                {
+                    self.select(action);
+                }
+            }
+        });
         ui.add_space(20.);
         let compact = ui.available_width() < 370.;
         if compact {
@@ -413,10 +426,21 @@ impl Desktop {
                 ui.close();
                 tab.open_archive(ui.ctx());
             }
-            for item in COMMANDS
-                .iter()
-                .filter(|s| !matches!(s.action, Action::CheckUpdate | Action::InstallUpdate))
-            {
+            ui.menu_button("Offline LTFS files", |ui| {
+                for item in COMMANDS
+                    .iter()
+                    .filter(|s| ltfs::is_offline(s.action) && s.action != Action::ApplyLtfs)
+                {
+                    if ui.button(item.label).clicked() {
+                        ui.close();
+                        tab.select(item.action);
+                    }
+                }
+            });
+            for item in COMMANDS.iter().filter(|s| {
+                !ltfs::is_offline(s.action)
+                    && !matches!(s.action, Action::CheckUpdate | Action::InstallUpdate)
+            }) {
                 if ui.button(item.label).clicked() {
                     ui.close();
                     tab.select(item.action);
@@ -640,11 +664,13 @@ impl Desktop {
                             let label = match item.action {
                                 Action::CheckUpdate
                                 | Action::InstallUpdate
+                                | Action::ApplyLtfs
                                 | Action::Compatibility => continue,
                                 Action::Discover => "Start",
                                 _ => item.label,
                             };
                             if let Some(title) = match item.action {
+                                Action::BrowseLtfs => Some("Offline LTFS files"),
                                 Action::IndexVolume => Some("Mounted volumes & XML"),
                                 Action::Create => Some("TapeCraft folders"),
                                 _ => None,
@@ -653,6 +679,8 @@ impl Desktop {
                                 ui.label(caption(ui, title).strong());
                             }
                             let selected = tab.active == item.action
+                                || (item.action == Action::PlanLtfs
+                                    && tab.active == Action::ApplyLtfs)
                                 || (item.action == Action::ReadCartridge
                                     && tab.active == Action::Compatibility);
                             let button = Button::new(label)

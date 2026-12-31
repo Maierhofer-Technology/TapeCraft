@@ -1,6 +1,7 @@
 use super::*;
 #[derive(Default)]
 pub(super) struct Form {
+    pub(super) ltfs: ltfs::Inputs,
     pub(super) invalid_path: bool,
     source: String,
     index_file: String,
@@ -36,6 +37,7 @@ impl Tab {
                 && self.has_lto8_drive()
         };
         match self.active {
+            action if ltfs::is_offline(action) => self.can_submit_ltfs(),
             Action::ReadCartridge => self.cartridge_drive_id().is_some(),
             Action::IndexTape => direct(),
             Action::SearchCatalog => !self.form.catalog.trim().is_empty(),
@@ -71,16 +73,43 @@ impl Tab {
             return None;
         }
         let arguments = self.arguments()?;
+        if self.active == Action::PlanLtfs {
+            self.form.ltfs.pending = Some(arguments.clone());
+        } else if self.active == Action::ApplyLtfs {
+            self.form.ltfs.pending = None;
+        }
         self.form.confirmation.clear();
         Some(arguments)
     }
 
     pub(super) fn arguments(&self) -> Option<Value> {
+        self.arguments_for(self.active)
+    }
+
+    pub(super) fn arguments_for(&self, action: Action) -> Option<Value> {
         let mut input = json!({});
-        for field in spec(self.active).fields {
+        let ltfs = &self.form.ltfs;
+        for field in spec(action).fields {
             input[field.key()] = match field {
                 Field::Version => unreachable!("Updates own the version field"),
-                Field::Source if self.active == Action::WriteTape => json!(self.form.tape_source),
+                Field::Image => json!(ltfs.image),
+                Field::Generation => json!(ltfs.generation),
+                Field::Change => json!(ltfs.change.key()),
+                Field::ItemPath if action == Action::RestoreLtfs => json!(ltfs.restore_path),
+                Field::ItemPath => json!(ltfs.item_path),
+                Field::NewPath => json!(if ltfs.change == ltfs::Change::Rename {
+                    ltfs.new_path.as_str()
+                } else {
+                    ""
+                }),
+                Field::PlanId => json!(self.plan_id().unwrap_or_default()),
+                Field::Source if action == Action::CreateLtfs => json!(ltfs.create_source),
+                Field::Source if ltfs::is_offline(action) => json!(if ltfs.change.needs_source() {
+                    ltfs.source.as_str()
+                } else {
+                    ""
+                }),
+                Field::Source if action == Action::WriteTape => json!(self.form.tape_source),
                 Field::Source => json!(self.form.source),
                 Field::IndexFile => json!(self.form.index_file),
                 Field::Archive => json!(self.form.archive),
@@ -91,6 +120,7 @@ impl Tab {
                 Field::VolumeUuid => json!(self.form.volume_uuid),
                 Field::Reference => json!(self.form.reference.path()),
                 Field::Catalog => json!(self.form.catalog),
+                Field::Query if action == Action::BrowseLtfs => json!(ltfs.query),
                 Field::Query => json!(self.form.query),
                 Field::Page => json!(self.form.page()),
                 Field::Compression => json!(if self.form.hardware_compression {
@@ -111,7 +141,23 @@ impl Form {
         let mut changed = false;
 
         for field in spec.fields {
+            if spec.action == Action::ApplyLtfs && *field != Field::Destination {
+                continue; // Only the destination is editable on a reviewed plan.
+            }
             let (label, value) = match field {
+                Field::Image => (
+                    "LTFS folder with index.tap and data.tap",
+                    &mut self.ltfs.image,
+                ),
+                Field::Generation | Field::Change | Field::ItemPath | Field::NewPath => {
+                    changed |= self.ltfs.field(ui, spec.action, *field);
+                    continue;
+                }
+                Field::PlanId => continue,
+                Field::Query if spec.action == Action::BrowseLtfs => {
+                    changed |= self.ltfs.field(ui, spec.action, *field);
+                    continue;
+                }
                 Field::Drive | Field::Medium => {
                     let drive = *field == Field::Drive;
                     let current = if drive {
@@ -217,23 +263,47 @@ impl Form {
                 Field::Source if spec.action == Action::WriteTape => {
                     ("Source folder", &mut self.tape_source)
                 }
+                Field::Source if spec.action == Action::CreateLtfs => {
+                    ("Source folder", &mut self.ltfs.create_source)
+                }
+                Field::Source if spec.action == Action::PlanLtfs => {
+                    if !self.ltfs.change.needs_source() {
+                        continue;
+                    }
+                    (
+                        if self.ltfs.change == ltfs::Change::Append {
+                            "Snapshot folder"
+                        } else {
+                            "Source file"
+                        },
+                        &mut self.ltfs.source,
+                    )
+                }
                 Field::Source => ("Source folder", &mut self.source),
                 Field::IndexFile => ("LTFS index XML", &mut self.index_file),
                 Field::Archive => ("Archive folder", &mut self.archive),
                 Field::Destination if spec.action == Action::IndexVolume => {
                     ("New local catalog folder", &mut self.destination)
                 }
+                Field::Destination
+                    if matches!(spec.action, Action::CreateLtfs | Action::ApplyLtfs) =>
+                {
+                    ("New LTFS folder", &mut self.destination)
+                }
                 Field::Destination => ("New destination folder", &mut self.destination),
             };
             let dest = *field == Field::Destination;
             let optional_catalog = *field == Field::Catalog
                 && !matches!(spec.action, Action::SearchCatalog | Action::ExportCatalog);
-            let xml = *field == Field::IndexFile;
+            let file = *field == Field::IndexFile
+                || (*field == Field::Source
+                    && spec.action == Action::PlanLtfs
+                    && self.ltfs.change != ltfs::Change::Append);
             let response = ui.label(label);
             ui.horizontal(|ui| {
                 let editor = TextEdit::singleline(value).hint_text(if dest {
                     "Choose a parent or type a new path"
-                } else if xml {
+                } else if file {
                     "Choose a file or type an absolute path"
                 } else if optional_catalog {
                     "Leave empty to skip saving"
@@ -252,7 +322,7 @@ impl Form {
                     .clicked()
                     && let Some(mut path) = {
                         let dialog = rfd::FileDialog::new().set_title(label);
-                        if xml {
+                        if file {
                             dialog.pick_file()
                         } else {
                             dialog.pick_folder()
@@ -261,6 +331,8 @@ impl Form {
                 {
                     if dest {
                         path.push(match spec.action {
+                            Action::CreateLtfs => "LTFS partitions",
+                            Action::ApplyLtfs => "Updated LTFS partitions",
                             Action::Create => "TapeCraft Archive",
                             Action::IndexVolume => "Volume catalog",
                             Action::ExportCatalog => "TapeCraft references",

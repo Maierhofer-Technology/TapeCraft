@@ -1,0 +1,106 @@
+//! Resolve every file capability before entering the device-free backend.
+use super::{Access, Action, Arguments, Outcome, report};
+use std::path::Path;
+use tapecraft_image as image;
+
+pub(super) fn run(action: Action, input: Arguments, access: &Access) -> Result<Outcome, String> {
+    let generation = match input.generation.as_deref().unwrap_or_default() {
+        "" => None,
+        s if !s.starts_with('0') && s.bytes().all(|c| c.is_ascii_digit()) => {
+            Some(s.parse::<u64>().map_err(|_| "Invalid generation number.")?)
+        }
+        _ => return Err("Use a positive generation number or leave it empty for latest.".into()),
+    };
+    let root = || access.input(input.image.as_deref().unwrap_or_default());
+    let dest = || access.destination(input.destination.as_deref().unwrap_or_default());
+    let source = input.source.as_deref().unwrap_or_default();
+    let item = input.item_path.as_deref().unwrap_or_default();
+    let (label, evidence, details) = match action {
+        Action::BrowseLtfs => (
+            "LTFS image",
+            "ltfs_image",
+            image::browse(
+                &root()?,
+                generation,
+                input.query.as_deref().unwrap_or_default(),
+                input.page.ok_or("Choose a page.")?,
+            )?,
+        ),
+        Action::RestoreLtfs => (
+            "Restored and checked",
+            "ltfs_restore",
+            image::restore(&root()?, generation, item, &dest()?)?,
+        ),
+        Action::CreateLtfs => (
+            "Created and checked",
+            "ltfs_create",
+            image::create(
+                &access.input(source)?,
+                input.volume_id.as_deref().unwrap_or_default(),
+                input.volume_name.as_deref().unwrap_or_default(),
+                &dest()?,
+            )?,
+        ),
+        Action::PlanLtfs | Action::ApplyLtfs => {
+            let kind = input.change.as_deref().unwrap_or_default();
+            let path = match kind {
+                "append" => Some(access.input(source)?),
+                "add" | "replace" => {
+                    let file = Path::new(source);
+                    let dir = file
+                        .parent()
+                        .and_then(Path::to_str)
+                        .ok_or("Missing source folder.")?;
+                    Some(tapecraft_archive::new_child(
+                        &access.input(dir)?,
+                        file.file_name().ok_or("Missing file name.")?,
+                    )?)
+                }
+                "rename" | "delete" if source.is_empty() => None,
+                _ => return Err("Unknown change or unexpected source.".into()),
+            };
+            let change = image::Change {
+                kind,
+                source: path.as_deref(),
+                item_path: item,
+                new_path: input.new_path.as_deref().unwrap_or_default(),
+            };
+            if action == Action::PlanLtfs {
+                (
+                    "Review LTFS update",
+                    "ltfs_plan",
+                    image::plan(&root()?, &change)?,
+                )
+            } else {
+                (
+                    "Updated and checked copy",
+                    "ltfs_apply",
+                    image::apply(
+                        &root()?,
+                        &change,
+                        input.plan_id.as_deref().unwrap_or_default(),
+                        &dest()?,
+                    )?,
+                )
+            }
+        }
+        _ => return Err("Expected an LTFS image command.".into()),
+    };
+    let files = details["restored_files"]
+        .as_u64()
+        .unwrap_or_else(|| details["file_count"].as_u64().unwrap_or_default());
+    let bytes = details["restored_bytes"]
+        .as_u64()
+        .unwrap_or_else(|| details["total_bytes"].as_u64().unwrap_or_default());
+    let count = |n| if n == 1 { "" } else { "s" };
+    Ok(report(
+        format!(
+            "{label} · generation {} · {files} file{} · {bytes} byte{}",
+            details["generation"],
+            count(files),
+            count(bytes)
+        ),
+        evidence,
+        details,
+    ))
+}

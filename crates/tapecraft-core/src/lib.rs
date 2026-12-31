@@ -1,4 +1,5 @@
 //! One operation catalog for the desktop, JSON CLI and MCP transports.
+mod image;
 mod paths;
 mod setup;
 mod tape;
@@ -14,6 +15,12 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Field {
+    Image,
+    Generation,
+    ItemPath,
+    Change,
+    NewPath,
+    PlanId,
     Source,
     IndexFile,
     DriveId,
@@ -36,6 +43,12 @@ pub enum Field {
 impl Field {
     pub fn key(self) -> &'static str {
         match self {
+            Self::Image => "image",
+            Self::Generation => "generation",
+            Self::ItemPath => "item_path",
+            Self::Change => "change",
+            Self::NewPath => "new_path",
+            Self::PlanId => "plan_id",
             Self::Source => "source",
             Self::IndexFile => "index_file",
             Self::DriveId => "drive_id",
@@ -58,6 +71,24 @@ impl Field {
 
     fn schema(self) -> Value {
         match self {
+            Self::Image => {
+                json!({"type":"string","minLength":1,"description":"Absolute directory containing index.tap and data.tap."})
+            }
+            Self::Generation => {
+                json!({"type":"string","pattern":"^([1-9][0-9]*)?$","description":"Generation number or empty for latest."})
+            }
+            Self::ItemPath => {
+                json!({"type":"string","description":"Relative LTFS path with / separators. Empty for whole-volume restore only."})
+            }
+            Self::Change => {
+                json!({"type":"string","enum":["append","add","replace","rename","delete"]})
+            }
+            Self::NewPath => {
+                json!({"type":"string","description":"New relative path for rename. Empty otherwise."})
+            }
+            Self::PlanId => {
+                json!({"type":"string","pattern":"^[a-f0-9]{64}$","description":"Exact SHA-256 plan ID returned by plan_ltfs."})
+            }
             Self::Drive => json!({"type":"integer","minimum":5,"maximum":10}),
             Self::Medium => json!({"type":"string","enum":["5","6","7","8","9","10","M8"]}),
             Self::DriveId => {
@@ -115,7 +146,14 @@ impl Spec {
         let properties: serde_json::Map<_, _> = self
             .fields
             .iter()
-            .map(|field| (field.key().into(), field.schema()))
+            .map(|field| {
+                let schema = if *field == Source && matches!(self.action, PlanLtfs | ApplyLtfs) {
+                    json!({"type":"string","description":"Absolute folder for append, absolute file for add/replace, empty for rename/delete."})
+                } else if *field == Query && self.action == BrowseLtfs {
+                    json!({"type":"string","description":"Filter by path, empty for all."})
+                } else { field.schema() };
+                (field.key().into(), schema)
+            })
             .collect();
         let required: Vec<_> = self
             .fields
@@ -148,6 +186,11 @@ pub enum Action {
     Compatibility,
     IndexVolume,
     InspectLtfs,
+    BrowseLtfs,
+    RestoreLtfs,
+    CreateLtfs,
+    PlanLtfs,
+    ApplyLtfs,
     CopyFiles,
     Create,
     Inspect,
@@ -260,6 +303,49 @@ pub const COMMANDS: &[Spec] = &[
         fields: &[Source, Destination],
     },
     Spec {
+        action: BrowseLtfs,
+        name: "browse_ltfs",
+        label: "Browse LTFS",
+        help: "Browse two captured LTFS partitions by generation and path. Empty generation selects latest. No device access.",
+        fields: &[Image, Generation, Query, Page],
+    },
+    Spec {
+        action: RestoreLtfs,
+        name: "restore_ltfs",
+        label: "Restore LTFS",
+        help: "Extract a file or folder from an LTFS image into a new folder. Leave item path empty for the entire tree. Links are never followed.",
+        fields: &[Image, Generation, ItemPath, Destination],
+    },
+    Spec {
+        action: CreateLtfs,
+        name: "create_ltfs",
+        label: "Create LTFS",
+        help: "Create an offline two-partition LTFS image with a plain file tree and verify it. Does not write a cartridge.",
+        fields: &[Source, VolumeId, VolumeName, Destination],
+    },
+    Spec {
+        action: PlanLtfs,
+        name: "plan_ltfs",
+        label: "Plan LTFS update",
+        help: "Preview a new generation of an LTFS image. Review the change and bytes before applying the returned plan ID.",
+        fields: &[Image, Change, Source, ItemPath, NewPath],
+    },
+    Spec {
+        action: ApplyLtfs,
+        name: "apply_ltfs",
+        label: "Apply LTFS update",
+        help: "Recheck a reviewed plan and create a new LTFS image. Logical deletion retains historical data. Input partitions are never modified.",
+        fields: &[
+            Image,
+            Change,
+            Source,
+            ItemPath,
+            NewPath,
+            PlanId,
+            Destination,
+        ],
+    },
+    Spec {
         action: Create,
         name: "create_archive",
         label: "Create archive",
@@ -310,6 +396,12 @@ pub fn tools() -> Vec<Value> {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
+    image: Option<String>,
+    generation: Option<String>,
+    item_path: Option<String>,
+    change: Option<String>,
+    new_path: Option<String>,
+    plan_id: Option<String>,
     source: Option<String>,
     index_file: Option<String>,
     drive_id: Option<String>,
@@ -477,6 +569,9 @@ pub fn execute(name: &str, args: Value, access: &Access) -> Result<Outcome, Stri
                     "preview": preview, "truncated": count > preview.len(), "catalog": "catalog.json",
                     "payload_read": false}),
             )
+        }
+        BrowseLtfs | RestoreLtfs | CreateLtfs | PlanLtfs | ApplyLtfs => {
+            return image::run(spec.action, input, access);
         }
         InspectLtfs => {
             let xml = access.index_xml(input.index_file.as_deref().unwrap_or_default())?;

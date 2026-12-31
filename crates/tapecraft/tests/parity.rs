@@ -89,6 +89,12 @@ fn desktop_registry_cli_and_mcp_agree_on_every_operation() {
                     json!({"source":src,"destination":root.join(format!("{prefix}-index"))})
                 }
                 Action::InspectLtfs => json!({"index_file":xml}),
+                // Creation assigns a fresh UUID. Exercise real images separately below.
+                Action::BrowseLtfs
+                | Action::RestoreLtfs
+                | Action::CreateLtfs
+                | Action::PlanLtfs
+                | Action::ApplyLtfs => json!({"format":true}),
                 Action::CopyFiles => {
                     json!({"source":src,"destination":root.join(format!("{prefix}-copy"))})
                 }
@@ -107,6 +113,11 @@ fn desktop_registry_cli_and_mcp_agree_on_every_operation() {
             .output()
             .unwrap();
         let rejection = match spec.action {
+            Action::BrowseLtfs
+            | Action::RestoreLtfs
+            | Action::CreateLtfs
+            | Action::PlanLtfs
+            | Action::ApplyLtfs => Some("Expected exactly these fields"),
             Action::ExportCatalog => Some("full LTFS UUID"),
             Action::ReadCartridge
             | Action::IndexTape
@@ -519,4 +530,292 @@ fn automation_denies_escape_malformed_input_and_unknown_tools() {
         answers[5]["result"]["structuredContent"]["details"]["write"],
         true
     );
+}
+
+mod ltfs_files {
+    use super::*;
+    use std::path::Path;
+
+    // An MCP call gets a fresh process. A plan must be usable across transports
+    // without hidden session state, and independent of the output directory.
+    fn invoke(mcp_root: Option<&Path>, name: &str, args: Value) -> Value {
+        let response: Value = if let Some(root) = mcp_root {
+            let replies = messages(root, &[init(), call(1, name, args)]);
+            assert_eq!(replies.len(), 2);
+            let result = &replies[1]["result"];
+            assert_eq!(result["isError"], false, "{name}: {result}");
+            assert_eq!(
+                result["content"][0]["text"],
+                result["structuredContent"].to_string()
+            );
+            result["structuredContent"].clone()
+        } else {
+            let cli = binary()
+                .args(["run", name, &args.to_string()])
+                .output()
+                .unwrap();
+            assert!(
+                cli.status.success(),
+                "{name}: {}",
+                String::from_utf8_lossy(&cli.stderr)
+            );
+            serde_json::from_slice(&cli.stdout).unwrap()
+        };
+        assert_eq!(
+            response["details"]["physical_io"], false,
+            "{name}: {response}"
+        );
+        assert_eq!(
+            response["evidence"],
+            match name {
+                "browse_ltfs" => "ltfs_image",
+                "create_ltfs" => "ltfs_create",
+                "restore_ltfs" => "ltfs_restore",
+                "plan_ltfs" => "ltfs_plan",
+                "apply_ltfs" => "ltfs_apply",
+                _ => panic!("Unexpected LTFS image command {name}"),
+            }
+        );
+        response
+    }
+
+    fn browse(image: &Path, generation: &str) -> Value {
+        json!({"image":image,"generation":generation,"query":"","page":1})
+    }
+
+    fn restore(image: &Path, generation: &str, destination: &Path) -> Value {
+        json!({"image":image,"generation":generation,"item_path":"","destination":destination})
+    }
+
+    fn create(source: &Path, destination: &Path) -> Value {
+        json!({"source":source,"destination":destination,"volume_id":"ARC001","volume_name":"Weekly archive"})
+    }
+
+    fn append(image: &Path, source: &Path) -> Value {
+        json!({"image":image,"source":source,"change":"append","item_path":"week-02","new_path":""})
+    }
+
+    #[test]
+    fn cli_and_mcp_create_browse_plan_copy_and_restore_by_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let initial = root.join("first");
+        let weekly = root.join("weekly");
+        fs::create_dir(&initial).unwrap();
+        fs::create_dir(&weekly).unwrap();
+        fs::write(initial.join("report.txt"), b"first week").unwrap();
+        fs::write(weekly.join("report.txt"), b"second week").unwrap();
+        let original = root.join("cli-image");
+        let alternate = root.join("mcp-image");
+        let clients = [("cli", None), ("mcp", Some(root))];
+        for ((_, client), image) in clients.into_iter().zip([&original, &alternate]) {
+            let created = invoke(client, "create_ltfs", create(&initial, image));
+            for name in ["index.tap", "data.tap"] {
+                assert!(image.join(name).is_file());
+            }
+            let listing = invoke(None, "browse_ltfs", browse(image, ""));
+            assert_eq!(
+                listing,
+                invoke(Some(root), "browse_ltfs", browse(image, "1"))
+            );
+            let info = &listing["details"];
+            assert_eq!(info["volume_uuid"], created["details"]["volume_uuid"]);
+            assert_eq!(info["volume_id"], "ARC001");
+            assert_eq!(info["volume_name"], "Weekly archive");
+            assert_eq!(info["generation"], 1);
+            assert_eq!(info["preview"][0]["path"], "report.txt");
+            assert_eq!(info["consistent"], true);
+        }
+        let bytes = || ["index.tap", "data.tap"].map(|name| fs::read(original.join(name)).unwrap());
+        let before = bytes();
+        let change = append(&original, &weekly);
+        let planned = invoke(None, "plan_ltfs", change.clone());
+        assert_eq!(planned, invoke(Some(root), "plan_ltfs", change.clone()));
+        let plan_id = planned["details"]["plan_id"].as_str().unwrap();
+        assert_eq!(plan_id.len(), 64);
+        assert_eq!(planned["details"]["previous_generation"], 1);
+        assert_eq!(planned["details"]["added_bytes"], b"second week".len());
+        assert_eq!(bytes(), before);
+        for (prefix, client) in clients {
+            let copy = root.join(format!("{prefix}-copy"));
+            let mut request = change.clone();
+            request["destination"] = json!(copy);
+            request["plan_id"] = json!(plan_id);
+            let applied = invoke(client, "apply_ltfs", request);
+            assert_eq!(applied["details"]["generation"], 2);
+            let listing = invoke(client, "browse_ltfs", browse(&copy, ""));
+            let info = &listing["details"];
+            for key in ["generation", "file_count", "directory_count", "total_bytes"] {
+                assert_eq!(
+                    planned["details"][key], info[key],
+                    "The reviewed {key} must describe the new generation"
+                );
+            }
+            assert_eq!(info["generation"], 2);
+            assert_eq!(info["volume_uuid"], applied["details"]["volume_uuid"]);
+            assert_eq!(info["file_count"], 2);
+            let history = info["generations"].as_array().unwrap();
+            assert_eq!(history.len(), 2);
+            assert!(history.contains(&json!(1)) && history.contains(&json!(2)));
+            for generation in ["1", "2"] {
+                let output = root.join(format!("{prefix}-generation-{generation}"));
+                let restored = invoke(client, "restore_ltfs", restore(&copy, generation, &output));
+                assert_eq!(
+                    restored["details"]["generation"],
+                    generation.parse::<u64>().unwrap()
+                );
+                assert_eq!(fs::read(output.join("report.txt")).unwrap(), b"first week");
+                if generation == "1" {
+                    assert!(!output.join("week-02").exists());
+                } else {
+                    assert_eq!(
+                        fs::read(output.join("week-02/report.txt")).unwrap(),
+                        b"second week"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            bytes(),
+            before,
+            "Updating a copy modified the input partitions"
+        );
+    }
+
+    #[test]
+    fn file_edits_keep_earlier_selections_restorable_under_their_original_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let source = root.join("tree");
+        fs::create_dir_all(source.join("docs")).unwrap();
+        fs::write(source.join("kept"), b"keep me").unwrap();
+        let payload = root.join("input.txt");
+        let mut image = root.join("original");
+        invoke(Some(root), "create_ltfs", create(&source, &image));
+        for (kind, item, new_path, input) in [
+            ("add", "docs/note", "", "draft"),
+            ("rename", "docs/note", "docs/letter", ""),
+            ("replace", "docs/letter", "", "final"),
+            ("delete", "docs/letter", "", ""),
+        ] {
+            let file = if input.is_empty() {
+                json!("")
+            } else {
+                fs::write(&payload, input).unwrap();
+                json!(payload)
+            };
+            let mut args = json!({
+                "image":image,"change":kind,"source":file,"item_path":item,"new_path":new_path
+            });
+            let plan = invoke(Some(root), "plan_ltfs", args.clone());
+            image = root.join(kind);
+            args["destination"] = json!(image);
+            args["plan_id"] = plan["details"]["plan_id"].clone();
+            invoke(None, "apply_ltfs", args);
+        }
+        let latest = invoke(Some(root), "browse_ltfs", browse(&image, ""));
+        assert_eq!(latest["details"]["generation"], 5);
+        assert_eq!(latest["details"]["file_count"], 1);
+        for (generation, item, relative, contents) in [
+            ("2", "docs/note", "note", "draft"),
+            ("3", "docs/letter", "letter", "draft"),
+            ("4", "docs", "docs/letter", "final"),
+        ] {
+            let folder = root.join(format!("restored-{generation}"));
+            let mut request = restore(&image, generation, &folder);
+            request["item_path"] = json!(item);
+            invoke(Some(root), "restore_ltfs", request);
+            assert_eq!(fs::read_to_string(folder.join(relative)).unwrap(), contents);
+            assert!(!folder.join("kept").exists());
+        }
+    }
+
+    #[test]
+    fn image_source_and_destination_must_stay_inside_automation_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("allowed");
+        fs::create_dir(&root).unwrap();
+        let source = root.join("files");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("sample"), b"sample").unwrap();
+        let image = root.join("image");
+        invoke(None, "create_ltfs", create(&source, &image));
+        let outside = dir.path().join("outside");
+        let allowed = root.join("unused");
+        let mut apply = append(&image, &source);
+        let plan = invoke(None, "plan_ltfs", apply.clone());
+        apply["plan_id"] = plan["details"]["plan_id"].clone();
+        apply["destination"] = json!(outside);
+        let replies = messages(
+            &root,
+            &[
+                init(),
+                call(1, "browse_ltfs", browse(dir.path(), "")),
+                call(2, "create_ltfs", create(dir.path(), &allowed)),
+                call(3, "restore_ltfs", restore(&image, "", &outside)),
+                call(4, "plan_ltfs", append(&image, dir.path())),
+                call(5, "apply_ltfs", apply),
+                call(
+                    6,
+                    "plan_ltfs",
+                    json!({
+                        "image":image,"source":dir.path().join("private.txt"),"change":"add",
+                        "item_path":"file.txt","new_path":""
+                    }),
+                ),
+            ],
+        );
+        assert_eq!(replies.len(), 7);
+        for (reply, reason) in replies[1..].iter().zip([
+            "read root",
+            "read root",
+            "write root",
+            "read root",
+            "write root",
+            "read root",
+        ]) {
+            assert_eq!(reply["result"]["isError"], true, "{reply}");
+            assert!(
+                reply["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains(reason),
+                "{reply}"
+            );
+        }
+        assert!(!outside.exists() && !allowed.exists());
+    }
+
+    #[test]
+    fn both_transports_refuse_a_plan_after_an_equal_length_source_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let source = root.join("source");
+        fs::create_dir(&source).unwrap();
+        let file = source.join("report.txt");
+        fs::write(&file, b"before").unwrap();
+        let image = root.join("original");
+        invoke(None, "create_ltfs", create(&source, &image));
+        let mut request = append(&image, &source);
+        let plan = invoke(Some(root), "plan_ltfs", request.clone());
+        let output = root.join("never");
+        request["plan_id"] = plan["details"]["plan_id"].clone();
+        request["destination"] = json!(output);
+        fs::write(&file, b"abcdef").unwrap();
+        let cli = binary()
+            .args(["run", "apply_ltfs", &request.to_string()])
+            .output()
+            .unwrap();
+        assert!(!cli.status.success() && !output.exists());
+        let stderr = String::from_utf8(cli.stderr).unwrap();
+        let replies = messages(root, &[init(), call(1, "apply_ltfs", request)]);
+        let reply = &replies[1]["result"];
+        assert_eq!(reply["isError"], true, "{reply}");
+        let reason = reply["content"][0]["text"].as_str().unwrap();
+        assert!(
+            !reason.is_empty() && stderr.contains(reason),
+            "{stderr} vs {reply}"
+        );
+        assert!(!output.exists());
+    }
 }
