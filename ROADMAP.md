@@ -14,6 +14,8 @@ The device policy covers LTO-5 and later with one integrated implementation per 
 
 ## Public milestones
 
+**Next after 0.1.3** · [LTFS append and weekly snapshots](https://github.com/Maierhofer-Technology/TapeCraft/milestone/7). Preserve earlier dated folders while adding a new generation without formatting. First [validate the index chain](https://github.com/Maierhofer-Technology/TapeCraft/issues/13), then [plan and append](https://github.com/Maierhofer-Technology/TapeCraft/issues/14) and [qualify on separate disposable media](https://github.com/Maierhofer-Technology/TapeCraft/issues/15). The current release cannot append files.
+
 | Workstream | Next evidence |
 | --- | --- |
 | [Veeam backup readability](https://github.com/Maierhofer-Technology/TapeCraft/milestone/2) | Separate authorized File to Tape and Backup to Tape fixtures. Verify the restored bytes on an offline Mac. |

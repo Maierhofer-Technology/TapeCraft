@@ -61,13 +61,16 @@ fn directory(path: &Path) -> Result<bool, String> {
 }
 
 pub(super) fn mkdir(path: &Path) -> Result<(), String> {
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(path)
+            .map_err(io_error)
     }
-    builder.create(path).map_err(io_error)
+    #[cfg(not(unix))]
+    fs::create_dir(path).map_err(io_error)
 }
 
 fn names(path: &Path, max: usize) -> Result<Vec<String>, String> {

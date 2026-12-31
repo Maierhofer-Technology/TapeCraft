@@ -233,7 +233,11 @@ fn read_files(
 
 fn rate(bytes: u64, elapsed: Duration) -> Value {
     let seconds = elapsed.as_secs_f64();
-    let speed = (seconds > 0.0).then(|| bytes as f64 / seconds / 1_000_000.0);
+    let speed = if seconds > 0.0 {
+        Some(bytes as f64 / seconds / 1_000_000.0)
+    } else {
+        None
+    };
     json!({"bytes":bytes,"seconds":seconds,"mb_per_s":speed})
 }
 
