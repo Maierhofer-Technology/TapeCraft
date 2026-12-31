@@ -1,0 +1,30 @@
+name: LTFS interchange
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: interchange-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  file-backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare disposable Linux runner
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends autoconf automake libtool libfuse-dev libicu-dev icu-devtools libxml2-dev uuid-dev libsnmp-dev libsgutils2-dev libattr1-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev
+          test -c /dev/fuse || sudo modprobe fuse
+          test -w /dev/fuse
+          command -v fusermount || sudo apt-get install -y fuse
+      - name: Build unmodified external test programs outside the checkout
+        run: bash scripts/reference-build.sh
+      - name: Exercise the file backend
+        run: bash scripts/reference-probe.sh
