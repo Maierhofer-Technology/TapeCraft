@@ -7,10 +7,15 @@ pub(super) fn is_offline(action: Action) -> bool {
         Action::BrowseLtfs
             | Action::RestoreLtfs
             | Action::RestoreSpannedLtfs
+            | Action::CreateSpannedLtfs
             | Action::CreateLtfs
             | Action::PlanLtfs
             | Action::ApplyLtfs
     )
+}
+
+pub(super) fn valid_first_id(id: &str) -> bool {
+    id.len() == 6 && id.as_bytes()[3..].iter().all(u8::is_ascii_digit) && !id.ends_with("999")
 }
 
 #[derive(Default)]
@@ -21,12 +26,17 @@ pub(super) struct Inputs {
     pub restore_path: String,
     pub spanned_root: String,
     pub spanned_path: String,
+    pub spanned_source: String,
+    pub segment_bytes: String,
     pub create_source: String,
     xml_version_index: usize,
     pub change: Change,
     pub source: String,
     pub item_path: String,
     pub new_path: String,
+    pub comment: String,
+    pub index_placement: bool,
+    pub incremental_interval: u64,
     // Snapshot of the exact request sent to the planning worker in this tab.
     pub pending: Option<Value>,
 }
@@ -39,10 +49,29 @@ pub(super) enum Change {
     Replace,
     Rename,
     Delete,
+    Commit,
+    Sync,
     Recover,
+    Lock,
+    Unlock,
+    PermLock,
 }
 
 impl Change {
+    pub const CHOICES: [(Self, &'static str); 11] = [
+        (Self::Append, "Append folder"),
+        (Self::Add, "Add file"),
+        (Self::Replace, "Replace file"),
+        (Self::Rename, "Rename"),
+        (Self::Delete, "Delete"),
+        (Self::Commit, "Commit"),
+        (Self::Sync, "Sync copy"),
+        (Self::Recover, "Recover pair"),
+        (Self::Lock, "Lock copy"),
+        (Self::Unlock, "Unlock copy"),
+        (Self::PermLock, "Lock permanently"),
+    ];
+
     pub fn key(self) -> &'static str {
         match self {
             Self::Append => "append",
@@ -50,12 +79,34 @@ impl Change {
             Self::Replace => "replace",
             Self::Rename => "rename",
             Self::Delete => "delete",
+            Self::Commit => "commit",
+            Self::Sync => "sync",
             Self::Recover => "recover",
+            Self::Lock => "lock",
+            Self::Unlock => "unlock",
+            Self::PermLock => "permlock",
         }
     }
 
     pub fn needs_source(self) -> bool {
         matches!(self, Self::Append | Self::Add | Self::Replace)
+    }
+
+    pub fn needs_path(self) -> bool {
+        self.needs_source() || matches!(self, Self::Rename | Self::Delete)
+    }
+
+    fn allows_comment(self) -> bool {
+        self.needs_path() || self == Self::Commit
+    }
+
+    fn lock_target(self) -> Option<&'static str> {
+        match self {
+            Self::Lock => Some("locked"),
+            Self::Unlock => Some("unlocked"),
+            Self::PermLock => Some("permlocked"),
+            _ => None,
+        }
     }
 }
 
@@ -64,12 +115,47 @@ impl Inputs {
         core::XML_VERSIONS[self.xml_version_index]
     }
 
+    pub fn segment_size(&self) -> Option<u64> {
+        self.segment_bytes.parse().ok().filter(|n| *n > 0)
+    }
+
+    pub fn placement(&self) -> &'static str {
+        if self.index_placement {
+            "index"
+        } else {
+            "data"
+        }
+    }
+
     fn set_change(&mut self, change: Change) {
         self.change = change;
         self.source.clear();
         self.item_path.clear();
         self.new_path.clear();
+        self.comment.clear();
+        self.index_placement = false;
+        self.incremental_interval = 0;
         self.pending = None;
+    }
+
+    fn valid_change(&self) -> bool {
+        let change = self.change;
+        let present = |value: &str, required| {
+            if required {
+                !value.trim().is_empty()
+            } else {
+                value.is_empty()
+            }
+        };
+        present(&self.item_path, change.needs_path())
+            && present(&self.new_path, change == Change::Rename)
+            && present(&self.source, change.needs_source())
+            && self.comment.len() <= core::MAX_LTFS_COMMENT_BYTES
+            && (change != Change::Commit || !self.comment.trim().is_empty())
+            && (change.allows_comment() || self.comment.is_empty())
+            && (change.needs_source() || !self.index_placement)
+            && (self.incremental_interval == 0
+                || (change == Change::Append && self.incremental_interval <= 32))
     }
 
     fn valid_generation(&self) -> bool {
@@ -111,14 +197,7 @@ impl Inputs {
             Field::Change => {
                 let mut selected = self.change;
                 ui.horizontal_wrapped(|ui| {
-                    for (change, label) in [
-                        (Change::Append, "Append folder"),
-                        (Change::Add, "Add file"),
-                        (Change::Replace, "Replace file"),
-                        (Change::Rename, "Rename"),
-                        (Change::Delete, "Delete"),
-                        (Change::Recover, "Recover pair"),
-                    ] {
+                    for (change, label) in Change::CHOICES {
                         ui.selectable_value(&mut selected, change, label);
                     }
                 });
@@ -128,6 +207,45 @@ impl Inputs {
                 self.set_change(selected);
                 return true;
             }
+            Field::SegmentBytes => (
+                "Segment size in bytes",
+                &mut self.segment_bytes,
+                "For example, 1073741824 for 1 GiB",
+            ),
+            Field::Comment if self.change.allows_comment() => (
+                if self.change == Change::Commit {
+                    "Index comment (required)"
+                } else {
+                    "Index comment (optional)"
+                },
+                &mut self.comment,
+                "Describe this generation",
+            ),
+            Field::Placement if self.change.needs_source() => {
+                let mut changed = false;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("New file contents");
+                    changed |= ui
+                        .selectable_value(&mut self.index_placement, false, "Data partition")
+                        .changed();
+                    changed |= ui
+                        .selectable_value(&mut self.index_placement, true, "Index partition")
+                        .changed();
+                });
+                return changed;
+            }
+            Field::IncrementalInterval if self.change == Change::Append => {
+                let changed = ui
+                    .horizontal_wrapped(|ui| {
+                        ui.label("Incremental Indexes between Full Indexes");
+                        ui.add(Slider::new(&mut self.incremental_interval, 0..=32))
+                            .changed()
+                    })
+                    .inner;
+                ui.label(caption(ui, "Zero disables increments. Values 1–32 require an LTFS 2.5.0 volume. Each append ends with Full Indexes."));
+                return changed;
+            }
+            Field::Comment | Field::Placement | Field::IncrementalInterval => return false,
             Field::Generation => (
                 "Generation",
                 &mut self.generation,
@@ -143,18 +261,25 @@ impl Inputs {
                 &mut self.restore_path,
                 "Leave empty to restore the entire generation",
             ),
-            Field::ItemPath if action == Action::RestoreSpannedLtfs => (
-                "Original relative file path",
-                &mut self.spanned_path,
-                "Projects/film.mov",
-            ),
+            Field::ItemPath
+                if matches!(
+                    action,
+                    Action::RestoreSpannedLtfs | Action::CreateSpannedLtfs
+                ) =>
+            {
+                (
+                    "Original relative file path",
+                    &mut self.spanned_path,
+                    "Projects/film.mov",
+                )
+            }
             Field::ItemPath => {
                 let (title, hint) = match self.change {
                     Change::Append => ("New folder path", "2027-W01"),
                     Change::Add => ("New file path", "2027-W01/report.pdf"),
                     Change::Replace => ("Existing file path", "2027-W01/report.pdf"),
                     Change::Rename | Change::Delete => ("Existing file or folder path", "2027-W01"),
-                    Change::Recover => return false,
+                    _ => return false,
                 };
                 (title, &mut self.item_path, hint)
             }
@@ -178,7 +303,26 @@ impl Inputs {
                 "Enter a positive generation number or leave it empty.",
             );
         }
-        if action == Action::RestoreSpannedLtfs
+        if field == Field::SegmentBytes
+            && !self.segment_bytes.is_empty()
+            && self.segment_size().is_none()
+        {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                "Enter a positive whole number of bytes.",
+            );
+        }
+        if field == Field::Comment && self.comment.len() > core::MAX_LTFS_COMMENT_BYTES {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                "Use at most 65536 UTF-8 bytes.",
+            );
+        }
+        if field == Field::ItemPath
+            && matches!(
+                action,
+                Action::RestoreSpannedLtfs | Action::CreateSpannedLtfs
+            )
             && !self.spanned_path.is_empty()
             && !self.valid_spanned_path()
         {
@@ -195,11 +339,24 @@ impl Tab {
     pub(super) fn plan_id(&self) -> Option<&str> {
         self.form.ltfs.pending.as_ref()?;
         let result = self.outcome.as_ref()?.as_ref().ok()?;
-        if self.form.ltfs.change == Change::Recover
-            && (result.details["change"] != "recover"
-                || !result.details["generation"].is_u64()
-                || !result.details["excluded_bytes"].is_u64()
-                || !result.details["required_bytes"].is_u64())
+        let inputs = &self.form.ltfs;
+        if result.evidence != "ltfs_plan"
+            || result.details["change"] != inputs.change.key()
+            || !result.details["generation"].is_u64()
+            || !result.details["required_bytes"].is_u64()
+            || (inputs.change == Change::Recover && !result.details["excluded_bytes"].is_u64())
+            || inputs
+                .change
+                .lock_target()
+                .is_some_and(|target| result.details["lock_state"] != target)
+            || (inputs.change == Change::Sync
+                && (result.details["previous_generation"] != result.details["generation"]
+                    || result.details["excluded_bytes"] != 0))
+            || (inputs.change.allows_comment()
+                && (result.details["comment"] != inputs.comment
+                    || result.details["placement"] != inputs.placement()
+                    || result.details["incremental_interval"] != inputs.incremental_interval
+                    || !result.details["incremental_count"].is_u64()))
         {
             return None;
         }
@@ -212,7 +369,9 @@ impl Tab {
     }
 
     fn current_plan(&self) -> bool {
-        self.plan_id().is_some() && self.form.ltfs.pending == self.arguments_for(Action::PlanLtfs)
+        self.form.ltfs.valid_change()
+            && self.plan_id().is_some()
+            && self.form.ltfs.pending == self.arguments_for(Action::PlanLtfs)
     }
 
     pub(super) fn can_submit_ltfs(&self) -> bool {
@@ -232,18 +391,15 @@ impl Tab {
                     && core::validate_volume(&self.form.volume_id, &self.form.volume_name).is_ok()
                     && new_output
             }
-            Action::PlanLtfs if inputs.change == Change::Recover => {
-                has_image
-                    && inputs.source.is_empty()
-                    && inputs.item_path.is_empty()
-                    && inputs.new_path.is_empty()
+            Action::CreateSpannedLtfs => {
+                std::path::Path::new(&inputs.spanned_source).is_absolute()
+                    && inputs.valid_spanned_path()
+                    && inputs.segment_size().is_some()
+                    && core::validate_volume(&self.form.volume_id, &self.form.volume_name).is_ok()
+                    && valid_first_id(&self.form.volume_id)
+                    && new_output
             }
-            Action::PlanLtfs => {
-                has_image
-                    && !inputs.item_path.trim().is_empty()
-                    && (!inputs.change.needs_source() || !inputs.source.trim().is_empty())
-                    && (inputs.change != Change::Rename || !inputs.new_path.trim().is_empty())
-            }
+            Action::PlanLtfs => has_image && inputs.valid_change(),
             Action::ApplyLtfs => self.form.has_destination() && self.current_plan(),
             _ => false,
         }
@@ -290,10 +446,20 @@ impl Tab {
                     self.form.ltfs.pending = None;
                     self.outcome = None;
                 }
-                if matches!(action, Action::PlanLtfs | Action::ApplyLtfs) && self.form.ltfs.change == Change::Recover {
+                if matches!(action, Action::PlanLtfs | Action::ApplyLtfs) && self.form.ltfs.change.lock_target().is_some() {
+                    ui.label(caption(ui, "Only the new copy’s advisory LTFS lock changes. This does not enable physical write protection."));
+                    if self.form.ltfs.change == Change::PermLock {
+                        ui.colored_label(ui.visuals().warn_fg_color, "The permanent lock cannot be cleared on this copy.");
+                    }
+                } else if matches!(action, Action::PlanLtfs | Action::ApplyLtfs) && self.form.ltfs.change == Change::Recover {
                     ui.label(caption(ui, "TapeCraft checks both partition prefixes through the last confirmed index pair and copies them into a new folder. The original files stay intact."));
                 } else if action == Action::PlanLtfs {
-                    ui.label(caption(ui, "Use paths relative to the LTFS root. The plan describes a new copy. No files are changed yet."));
+                    let hint = match self.form.ltfs.change {
+                        Change::Commit => "Save a comment in a new generation without changing the file tree.",
+                        Change::Sync => "Verify and flush a new copy of both partitions. The generation stays the same.",
+                        _ => "Use paths relative to the LTFS root. The plan describes a new copy. No files are changed yet.",
+                    };
+                    ui.label(caption(ui, hint));
                 }
                 if action == Action::RestoreLtfs {
                     ui.label(caption(ui, "A selected file or folder keeps its name. Restoring a folder includes its contents."));
@@ -344,6 +510,12 @@ impl Tab {
                         }
                     }
                     Action::RestoreLtfs => detail(ui, "Restored files", &self.form.destination),
+                    Action::CreateSpannedLtfs => {
+                        detail(ui, "New LTFS volume set", &self.form.destination);
+                        if ui.button("Restore from this set…").clicked() {
+                            next = Some(Next::RestoreSet);
+                        }
+                    }
                     Action::RestoreSpannedLtfs => {
                         detail(ui, "Destination folder", &self.form.destination)
                     }
@@ -373,6 +545,10 @@ impl Tab {
                 self.form.ltfs.set_change(Change::Recover);
             }
             Next::Edit => self.select(Action::PlanLtfs),
+            Next::RestoreSet => {
+                self.form.ltfs.spanned_root = self.form.destination.clone();
+                self.select(Action::RestoreSpannedLtfs);
+            }
             Next::OpenCopy => {
                 self.form.ltfs.image = self.form.destination.clone();
                 self.form.ltfs.generation.clear();
@@ -403,6 +579,7 @@ enum Next {
     Recover,
     Edit,
     OpenCopy,
+    RestoreSet,
     Page(u32),
     Generation(u64),
     Restore(u64, String),
@@ -491,8 +668,44 @@ fn describe(ui: &mut Ui, out: &Outcome) {
         details["volume_count"].as_u64(),
     ) {
         ui.label(format!("{segments} segments across {volumes} volumes"));
+        if let Some(uuid) = details["media_pool_uuid"].as_str() {
+            detail(ui, "Media pool UUID", uuid);
+        }
         if let Some(hash) = details["sha256"].as_str() {
-            detail(ui, "Restored SHA-256", hash);
+            detail(
+                ui,
+                if out.evidence == "ltfs_spanned_create" {
+                    "Source SHA-256"
+                } else {
+                    "Restored SHA-256"
+                },
+                hash,
+            );
+        }
+        if let Some(set) = details["segments"].as_array() {
+            if let Some(version) = details["xml_version"].as_str() {
+                detail(ui, "LTFS label and index", version);
+            }
+            if let Some(name) = details["volume_name"].as_str() {
+                detail(ui, "Volume name", name);
+            }
+            for entry in set {
+                let Some(id) = entry["volume_id"].as_str() else {
+                    continue;
+                };
+                ui.collapsing(format!("{id} · {} B", entry["length"]), |ui| {
+                    for (key, label) in [
+                        ("uuid", "LTFS UUID"),
+                        ("path", "Segment"),
+                        ("sha256", "SHA-256"),
+                    ] {
+                        if let Some(value) = entry[key].as_str() {
+                            detail(ui, label, value);
+                        }
+                    }
+                    ui.label(format!("Offset {} B", entry["offset"]));
+                });
+            }
         }
     } else if details["restored_files"].is_number() && details["volume_uuid"].is_string() {
         ui.separator();
@@ -555,10 +768,31 @@ fn describe(ui: &mut Ui, out: &Outcome) {
         ("change", "Change"),
         ("item_path", "Item"),
         ("new_path", "New path"),
+        ("lock_state", "Advisory lock"),
+        ("comment", "Index comment"),
+        ("placement", "New payload partition"),
         ("plan_id", "Plan ID"),
     ] {
+        if key == "placement"
+            && !matches!(
+                details["change"].as_str(),
+                Some("append" | "replace" | "add")
+            )
+        {
+            continue;
+        }
         if let Some(value) = details[key].as_str().filter(|s| !s.is_empty()) {
             detail(ui, label, value);
+        }
+    }
+    if let Some(n) = details["incremental_count"].as_u64() {
+        let interval = details["incremental_interval"].as_u64().unwrap_or_default();
+        if interval > 0 || n > 0 {
+            ui.label(format!(
+                "Incremental Indexes · {n} total · up to {interval} between Full Indexes"
+            ));
+        } else if details["change"] == "append" {
+            ui.label("Full Indexes only");
         }
     }
     if details["previous_generation"].is_number() || details["required_bytes"].is_number() {

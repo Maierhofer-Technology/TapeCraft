@@ -5,7 +5,7 @@ mod history;
 mod records;
 mod recovery;
 mod spanned;
-pub use spanned::restore_spanned;
+pub use spanned::{create_spanned, restore_spanned};
 mod update;
 use history::{Volume, partition, unique_paths};
 use records::{NAMES, Partition};
@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use tapecraft_archive::{self as archive, Output};
 use tapecraft_ltfs::{BLOCK, standard::*};
-pub use update::{Change, apply, create, create_version, plan};
+pub use update::{Change, Options, apply, apply_with, create, create_version, plan, plan_with};
 
 /// XML targets for new offline volume pairs, default first.
 pub const XML_VERSIONS: [&str; 2] = ["2.4.0", "2.5.0"];

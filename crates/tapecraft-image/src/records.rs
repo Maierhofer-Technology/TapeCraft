@@ -5,7 +5,7 @@ use std::io::{BufReader, Seek, SeekFrom};
 use tapecraft_ltfs::MAX_INDEX_BYTES;
 
 pub(crate) const MAX_RECORD: u64 = 0xff_ffff;
-const MAX_RECORDS: usize = 24_000_000;
+pub(super) const MAX_RECORDS: usize = 24_000_000;
 pub(crate) const NAMES: [&str; 2] = ["index.tap", "data.tap"];
 
 pub(crate) struct Partition {
@@ -17,6 +17,7 @@ pub(crate) struct Partition {
     pub vol1: Vec<u8>,
     pub indexes: Vec<Index>,
     pub complete: bool,
+    pub remaining_xml: usize,
     metadata: Vec<std::ops::Range<usize>>,
 }
 
@@ -71,6 +72,7 @@ impl Partition {
             vol1: vec![],
             indexes: vec![],
             complete: false,
+            remaining_xml: MAX_INDEX_BYTES * 2,
             metadata: std::iter::once(0..4).collect(),
         };
         p.vol1 = p.read_record(0, 80)?;
@@ -85,7 +87,6 @@ impl Partition {
         }
         let mut i = 4;
         let count = p.offsets.len();
-        let mut budget = MAX_INDEX_BYTES * 2;
         while i < count {
             let n = p.length(i)?;
             if n > block {
@@ -120,7 +121,8 @@ impl Partition {
             if j == first {
                 return Err("Unexpected empty LTFS index construct.".into());
             }
-            budget = budget
+            p.remaining_xml = p
+                .remaining_xml
                 .checked_sub(bytes)
                 .ok_or("Too much LTFS history metadata.")?;
             let mut xml = Vec::with_capacity(bytes);

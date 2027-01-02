@@ -122,6 +122,35 @@ fn change_controls_reset_irrelevant_fields_and_always_send_the_registered_keys()
     let ctx = Context::default();
     let mut desktop = ui_fixture(&ctx);
     press(&ctx, &mut desktop, "Plan LTFS update…");
+    for action in [Action::PlanLtfs, Action::ApplyLtfs] {
+        let schema = &spec(action).tool()["inputSchema"]["properties"];
+        assert_eq!(
+            schema["change"]["enum"],
+            json!(ltfs::Change::CHOICES.map(|(change, _)| change.key()))
+        );
+        let args = desktop.tabs[0].arguments_for(action).unwrap();
+        for key in ["placement", "comment", "incremental_interval"] {
+            assert_eq!(args[key], schema[key]["default"]);
+        }
+    }
+    for width in [390., 780., 1100.] {
+        let fields = frame(&ctx, &mut desktop, vec![], vec2(width, 1450.));
+        for label in ltfs::Change::CHOICES
+            .iter()
+            .map(|(_, label)| *label)
+            .chain([
+                "Index comment (optional)",
+                "Index partition",
+                "Data partition",
+                "Incremental Indexes between Full Indexes",
+            ])
+        {
+            assert!(
+                fields.iter().any(|(s, p)| s == label && p.x < width),
+                "Missing {label} at {width}"
+            );
+        }
+    }
     desktop.tabs[0].form.ltfs.image = "pair".into();
     for (button, key, source, new) in [
         ("Append folder", "append", "input", ""),
@@ -144,7 +173,8 @@ fn change_controls_reset_irrelevant_fields_and_always_send_the_registered_keys()
         assert_eq!(
             tab.take_request(),
             Some(json!({
-                "image":"pair","change":key,"source":source,"item_path":"before","new_path":new
+                "image":"pair","change":key,"source":source,"item_path":"before","new_path":new,
+                "comment":"","placement":"data","incremental_interval":0
             }))
         );
         assert!(tab.job.is_none());
@@ -165,6 +195,10 @@ fn reviewed_plan(tab: &mut Tab, token: &str) {
     details["added_bytes"] = json!(42);
     details["item_path"] = json!("week");
     details["change"] = json!("append");
+    details["comment"] = json!("");
+    details["placement"] = json!("data");
+    details["incremental_interval"] = json!(0);
+    details["incremental_count"] = json!(0);
     tab.outcome = Some(Ok(Outcome {
         summary: "Planned copy".into(),
         evidence: "ltfs_plan",
@@ -215,7 +249,8 @@ fn reviewed_copy_requires_a_valid_single_use_token_and_a_new_destination() {
         tab.take_request(),
         Some(json!({
             "image":"original","change":"append","source":"folder","item_path":"week",
-            "new_path":"","plan_id":token,"destination":destination
+            "new_path":"","plan_id":token,"destination":destination,
+            "comment":"","placement":"data","incremental_interval":0
         }))
     );
     assert!(tab.take_request().is_none());
@@ -432,8 +467,8 @@ fn recover_requires_a_fresh_plan_for_both_prefixes_and_keeps_the_original_tails(
     tab.form.ltfs.item_path = "stale".into();
     tab.form.ltfs.source = folder("source");
     press(&ctx, &mut desktop, "Recover pair");
-    let request =
-        json!({"image":folder("pair"),"change":"recover","item_path":"","new_path":"","source":""});
+    let request = json!({"image":folder("pair"),"change":"recover","item_path":"","new_path":"","source":"",
+            "comment":"","placement":"data","incremental_interval":0});
     assert_eq!(desktop.tabs[0].arguments().unwrap(), request);
     assert!(desktop.tabs[0].job.is_none());
     finish_worker(&ctx, &mut desktop, "Plan LTFS update");
@@ -504,6 +539,184 @@ fn recover_requires_a_fresh_plan_for_both_prefixes_and_keeps_the_original_tails(
             intact[i]
         );
     }
+    assert!(desktop.tabs[0].inventory.is_none());
+}
+
+#[test]
+fn create_spanned_and_restore_use_distinct_paths_and_verify_the_same_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let set = dir.path().join("set");
+    let output = dir.path().join("restored");
+    std::fs::write(&source, b"abcde").unwrap();
+    let ctx = Context::default();
+    let mut desktop = ui_fixture(&ctx);
+    press(&ctx, &mut desktop, "Create spanned file");
+    let tab = &mut desktop.tabs[0];
+    assert_eq!(tab.active, Action::CreateSpannedLtfs);
+    tab.form.ltfs.spanned_source = source.to_str().unwrap().into();
+    tab.form.ltfs.spanned_path = "docs/test.txt".into();
+    tab.form.volume_name = "Album".into();
+    tab.form.volume_id = "ARC001".into();
+    tab.form.destination = set.to_str().unwrap().into();
+    for bad in ["", "-1", "0", "1.5"] {
+        tab.form.ltfs.segment_bytes = bad.into();
+        assert!(tab.take_request().is_none());
+    }
+    tab.form.ltfs.segment_bytes = "2".into();
+    tab.form.volume_id = "ARCXYZ".into();
+    assert!(!tab.can_submit());
+    tab.form.volume_id = "ARC001".into();
+    assert_eq!(
+        tab.take_request(),
+        Some(json!({
+            "source":source,"item_path":"docs/test.txt","volume_name":"Album","volume_id":"ARC001",
+            "segment_bytes":2,"xml_version":"2.4.0","destination":set
+        }))
+    );
+    press(&ctx, &mut desktop, "2.5.0");
+    run_worker(&ctx, &mut desktop, "Create spanned file");
+    visible(
+        &ctx,
+        &mut desktop,
+        &[
+            "3 segments across 3 volumes",
+            "Source SHA-256",
+            "Media pool UUID",
+            "ARC001 · 2 B",
+            "ARC003 · 1 B",
+            "New LTFS volume set",
+            "Destination readback verified",
+        ],
+    );
+    let details = &desktop.tabs[0]
+        .outcome
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .details;
+    assert_eq!(details["xml_version"], "2.5.0");
+    let hash = details["sha256"].clone();
+    let pool = details["media_pool_uuid"].clone();
+    press(&ctx, &mut desktop, "Restore from this set…");
+    let tab = &mut desktop.tabs[0];
+    assert_eq!(tab.active, Action::RestoreSpannedLtfs);
+    assert!(tab.form.destination.is_empty() && !tab.can_submit());
+    tab.form.destination = output.to_str().unwrap().into();
+    assert_eq!(
+        tab.arguments(),
+        Some(json!({
+            "image":set,"item_path":"docs/test.txt","destination":output
+        }))
+    );
+    run_worker(&ctx, &mut desktop, "Restore spanned file");
+    assert_eq!(std::fs::read(output.join("test.txt")).unwrap(), b"abcde");
+    visible(
+        &ctx,
+        &mut desktop,
+        &[
+            "Restored SHA-256",
+            hash.as_str().unwrap(),
+            "Media pool UUID",
+            pool.as_str().unwrap(),
+        ],
+    );
+    assert!(desktop.tabs[0].inventory.is_none());
+}
+
+#[test]
+fn advanced_updates_require_review_and_reset_controls_between_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = |name| dir.path().join(name).to_str().unwrap().to_owned();
+    std::fs::create_dir(folder("tree")).unwrap();
+    std::fs::write(dir.path().join("tree/file"), b"small").unwrap();
+    let ctx = Context::default();
+    let mut desktop = ui_fixture(&ctx);
+    let tab = &mut desktop.tabs[0];
+    tab.select(Action::CreateLtfs);
+    tab.form.ltfs.create_source = folder("tree");
+    tab.form.volume_name = "Album".into();
+    tab.form.volume_id = "ARC001".into();
+    tab.form.destination = folder("original");
+    press(&ctx, &mut desktop, "2.5.0");
+    run_worker(&ctx, &mut desktop, "Create LTFS");
+    press(&ctx, &mut desktop, "Browse new copy…");
+    let tab = &mut desktop.tabs[0];
+    tab.select(Action::PlanLtfs);
+    tab.form.ltfs.source = folder("tree");
+    tab.form.ltfs.item_path = "week-02".into();
+    tab.form.ltfs.comment = "Weekly snapshot".into();
+    tab.form.ltfs.incremental_interval = 2;
+    press(&ctx, &mut desktop, "Index partition");
+    run_worker(&ctx, &mut desktop, "Plan LTFS update");
+    let expected = [
+        "Weekly snapshot",
+        "index",
+        "Incremental Indexes · 1 total · up to 2 between Full Indexes",
+    ];
+    visible(&ctx, &mut desktop, &expected);
+    press(&ctx, &mut desktop, "Data partition");
+    assert!(desktop.tabs[0].form.ltfs.pending.is_none());
+    assert!(desktop.tabs[0].outcome.is_none());
+    press(&ctx, &mut desktop, "Index partition");
+    run_worker(&ctx, &mut desktop, "Plan LTFS update");
+    press(&ctx, &mut desktop, "Review copy…");
+    visible(&ctx, &mut desktop, &expected);
+    let tab = &mut desktop.tabs[0];
+    tab.form.destination = folder("append");
+    assert!(tab.can_submit());
+    tab.form.ltfs.incremental_interval = 3;
+    assert!(tab.take_request().is_none());
+    tab.form.ltfs.incremental_interval = 2;
+    run_worker(&ctx, &mut desktop, "Apply LTFS update");
+    press(&ctx, &mut desktop, "Browse new copy…");
+    for (button, change, generation) in [
+        ("Commit", "commit", 4),
+        ("Sync copy", "sync", 4),
+        ("Lock copy", "lock", 5),
+        ("Unlock copy", "unlock", 6),
+        ("Lock permanently", "permlock", 7),
+    ] {
+        desktop.tabs[0].select(Action::PlanLtfs);
+        press(&ctx, &mut desktop, button);
+        let tab = &mut desktop.tabs[0];
+        let args = tab.arguments().unwrap();
+        assert_eq!(args["change"], change);
+        for field in ["source", "item_path", "new_path", "comment"] {
+            assert_eq!(args[field], "");
+        }
+        assert_eq!(args["placement"], "data");
+        assert_eq!(args["incremental_interval"], 0);
+        if change == "commit" {
+            assert!(!tab.can_submit());
+            tab.form.ltfs.comment = "é".repeat(32_769);
+            assert!(!tab.can_submit());
+            tab.form.ltfs.comment = "é".repeat(32_768);
+            assert!(tab.can_submit());
+            tab.form.ltfs.comment = "Signed off".into();
+        }
+        run_worker(&ctx, &mut desktop, "Plan LTFS update");
+        press(&ctx, &mut desktop, "Review copy…");
+        if change == "permlock" {
+            visible(
+                &ctx,
+                &mut desktop,
+                &[
+                    "permlocked",
+                    "The permanent lock cannot be cleared on this copy.",
+                ],
+            );
+        }
+        desktop.tabs[0].form.destination = folder(change);
+        run_worker(&ctx, &mut desktop, "Apply LTFS update");
+        let outcome = desktop.tabs[0].outcome.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(outcome.details["generation"], generation);
+        assert_eq!(outcome.details["readback_verified"], true);
+        press(&ctx, &mut desktop, "Browse new copy…");
+    }
+    run_worker(&ctx, &mut desktop, "Browse LTFS");
+    visible(&ctx, &mut desktop, &["permlocked"]);
     assert!(desktop.tabs[0].inventory.is_none());
 }
 

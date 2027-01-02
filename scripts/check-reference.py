@@ -107,7 +107,12 @@ def run(operation, *, rejection=None, **fields):
 
 
 def mcp_browse(pair):
-    root = pair.parent
+    with tempfile.TemporaryDirectory() as scratch:
+        return mcp_call(pair.parent, scratch, "browse_ltfs", image=pair,
+                        generation="", query="", page=1)
+
+
+def mcp_call(root, scratch, operation, **fields):
     rpc = {"jsonrpc": "2.0"}
     requests = [
         {**rpc, "id": 0, "method": "initialize",
@@ -115,14 +120,12 @@ def mcp_browse(pair):
                     "clientInfo": {"name": "reference-check", "version": "1"}}},
         {**rpc, "method": "notifications/initialized"},
         {**rpc, "id": 1, "method": "tools/call",
-         "params": {"name": "browse_ltfs", "arguments": {
-             "image": str(pair), "generation": "", "query": "", "page": 1}}},
+         "params": {"name": operation, "arguments": fields}},
     ]
-    with tempfile.TemporaryDirectory() as scratch:
-        output = subprocess.run([APP, "mcp", "--automation-read-root", root,
-                                 "--automation-write-root", scratch],
-                                input="".join(json.dumps(m) + "\n" for m in requests),
-                                text=True, capture_output=True, timeout=30, check=True)
+    output = subprocess.run([APP, "mcp", "--automation-read-root", root,
+                             "--automation-write-root", scratch],
+                            input="".join(json.dumps(m, default=str) + "\n" for m in requests),
+                            text=True, capture_output=True, timeout=30, check=True)
     reply = json.loads(output.stdout.splitlines()[-1])
     require(reply["id"] == 1 and not reply["result"]["isError"], "MCP failed")
     return reply["result"]["structuredContent"]["details"]
@@ -174,13 +177,17 @@ def mounted(cart, writable):
             raise
 
 
-def snapshot(root):
+def snapshot(root, links=False):
     entries = {}
     remaining = 8 * 1024 * 1024
     for path in root.rglob("*"):
         key = unicodedata.normalize("NFC", path.relative_to(root).as_posix())
         require(key not in entries and len(entries) < LIMIT, "duplicate path or unexpected tree")
-        require(not path.is_symlink() and (path.is_dir() or path.is_file()), "unexpected type")
+        if path.is_symlink():
+            require(links, "unexpected link")
+            entries[key] = {"target": os.readlink(path)}
+            continue
+        require(path.is_dir() or path.is_file(), "unexpected type")
         if path.is_dir():
             entries[key] = None
         else:
@@ -288,10 +295,31 @@ def worker(root, operation, payload):
             if operation == "create":
                 os.setxattr(tree / "ranges", "user.fixture", b"metadata")
     else:
-        require(operation in ("read", "append", "interrupted"), "unknown reference operation")
+        require(operation in ("read", "segment", "append", "interrupted", "history", "edit"), "unknown reference operation")
         unpack(root / "pair", payload)
         to_cart(root / "pair", cart)
         configure(cart)
+        if operation == "history":
+            for generation in range(1, 7):
+                result = subprocess.run(["ltfsck", "-e", "file", "-n", "-g", str(generation), cart],
+                                        capture_output=True, text=True, timeout=60, cwd=root)
+                log = result.stderr + result.stdout
+                require(not result.returncode, f"ltfsck {generation}: {log[-1200:]}")
+                require(re.search(rf"^\s*{generation}: \d{{4}}-\d{{2}}-\d{{2}} ", log, re.M),
+                        f"ltfsck did not identify generation {generation}: {log[-900:]}")
+                if generation == 5:
+                    require("Three weeks – geprüft" in log, "ltfsck did not recover commit text")
+            for i, name in enumerate(PARTITIONS):
+                require(backend(cart, i) == records(root / "pair" / name), "ltfsck changed records")
+            print("ltfsck -n verified generations 1 through 6 including the UTF-8 commit",
+                  file=sys.stderr)
+        if operation == "edit":
+            with mounted(cart, True) as tree:
+                (tree / "added.txt").rename(tree / "renamed.txt")
+                (tree / "W02/report.txt").unlink()
+                (tree / "W02").rmdir()
+                (tree / "peer").mkdir()
+                (tree / "peer/restored.txt").write_bytes(b"from peer")
         if operation == "append":
             with mounted(cart, True) as tree:
                 with (tree / "added.txt").open("xb") as writer:
@@ -304,11 +332,11 @@ def worker(root, operation, payload):
         except InterruptedTail:
             return {"rejected_incremental_tail": True}
     with mounted(cart, False) as tree:
-        files = snapshot(tree)
+        files = snapshot(tree, links=operation == "segment")
         if "ranges" in files:
             require(os.getxattr(tree / "ranges", "user.fixture") == b"metadata",
                     "lost reference extended attribute")
-    if operation == "read":
+    if operation in ("read", "segment", "history"):
         return {"files": files}
     to_pair(cart, root / "output")
     return {"files": files, "pair": pack(root / "output")}
@@ -487,6 +515,129 @@ def checkpoints(root):
     print("Confirmed peer read after recovery to a separate earlier checkpoint")
 
 
+def update(pair, dest, kind, source="", item="", new_path="", **options):
+    fields = dict(change=kind, source=source, image=pair, item_path=item, new_path=new_path, **options)
+    plan = run("plan_ltfs", **fields)
+    with tempfile.TemporaryDirectory() as scratch:
+        remote = mcp_call(pair.parent, scratch, "plan_ltfs", **fields)
+        require(remote == plan, f"CLI and MCP disagree about {kind}")
+    if kind in ("append", "rename"):
+        # A fresh process consumes the CLI approval under this case's private temp root.
+        result = mcp_call(pair.parent, dest.parent, "apply_ltfs", **fields,
+                          plan_id=plan["plan_id"], destination=dest)
+    else:
+        result = run("apply_ltfs", **fields, plan_id=plan["plan_id"], destination=dest)
+    require(result["readback_verified"] and plan["generation"] == result["generation"],
+            f"unexpected {kind} checkpoint")
+    require(plan["required_bytes"] == sum((dest / name).stat().st_size for name in PARTITIONS),
+            "incorrect size plan")
+    return result
+
+
+def production_checkpoints(root):
+    source, pair, copy = root / "files", root / "initial", root / "updated"
+    fixture(source)
+    expected = snapshot(source)
+    run("create_ltfs", source=source, volume_id="SYN001", volume_name="Synthetic",
+        destination=pair, xml_version="2.5.0")
+    result = update(pair, copy, "append", source, "week", incremental_interval=2,
+                    comment="Friday & 茶")
+    require(result["incremental_count"] == 3 and result["generation"] == 6, "checkpoint interval")
+    expected.update({f"week/{k}": v for k, v in snapshot(source).items()})
+    expected["week"] = None
+    info = restore(copy, 6, expected, "2.5.0")
+    require(info["ltfs"]["ltfs.commitMessage"] == "Friday & 茶", "commit message")
+    chain = [ET.fromstring(b) for b in records(copy / "data.tap")
+             if b and b.startswith(b"<?xml") and b"generationnumber" in b]
+    require([x.tag for x in chain] == ["ltfsindex", "ltfsincrementalindex", "ltfsincrementalindex",
+                                      "ltfsindex", "ltfsincrementalindex", "ltfsindex"],
+            "unexpected DP streak")
+    reference("read", expected, copy)
+    print("Production incremental writer, bounded streaks and final Full Index verified")
+
+
+def weekly_copies(root):
+    source, pair = root / "tree", root / "base"
+    fixture(source)
+    expected = snapshot(source)
+    run("create_ltfs", source=source, volume_id="SYN001", volume_name="Synthetic", destination=pair)
+    folder = root / "incoming"
+    folder.mkdir()
+    for week in range(1, 4):
+        (folder / "report.txt").write_bytes(f"Report {week}".encode())
+        name = f"W{week:02}"
+        copy = root / name
+        placement = "index" if week == 1 else "data"
+        update(pair, copy, "append", folder, name, placement=placement)
+        expected.update({name: None, name + "/report.txt": snapshot(folder)["report.txt"]})
+        if week == 1:
+            extent = full_index(copy).find(".//file[name='report.txt']/extentinfo/extent")
+            require(extent.findtext("partition") == "a", "missing IP extent")
+        reference("read", expected, copy)
+        pair = copy
+    note, sync = root / "commit", root / "sync"
+    update(pair, note, "commit", comment="Three weeks – geprüft")
+    update(note, sync, "sync")
+    require(pack(note) == pack(sync), "sync copy must be byte-identical")
+    info = restore(sync, 5, expected)
+    require(info["ltfs"]["ltfs.commitMessage"] == "Three weeks – geprüft", "message-only commit")
+    reference("read", expected, sync)
+    locked = root / "locked"
+    update(sync, locked, "lock")
+    reference("read", expected, locked)
+    unlocked = root / "unlocked"
+    update(locked, unlocked, "unlock")
+    reference("history", expected, unlocked)
+    permanent = root / "permanent"
+    update(unlocked, permanent, "permlock")
+    reference("read", expected, permanent)
+    expected["added.txt"] = hashlib.sha256(b"reference").hexdigest()
+    reference("append", expected, unlocked, root / "mixed")
+    restore(root / "mixed", 8, expected)
+    print("Three weekly appends, IP payload, commit, sync, XML locks and peer append verified")
+    edited = root / "edited"
+    expected["renamed.txt"] = expected.pop("added.txt")
+    del expected["W02/report.txt"], expected["W02"]
+    expected["peer"] = None
+    expected["peer/restored.txt"] = hashlib.sha256(b"from peer").hexdigest()
+    reference("edit", expected, root / "mixed", edited)
+    restore(edited, 9, expected)
+    moved, replacement, cleaned = root / "move", root / "replace", root / "delete"
+    update(edited, moved, "rename", item="peer", new_path="archive")
+    update(moved, replacement, "replace", source=folder / "report.txt", item="renamed.txt")
+    update(replacement, cleaned, "delete", item="W01")
+    expected["archive/restored.txt"] = expected.pop("peer/restored.txt")
+    expected["archive"] = expected.pop("peer")
+    expected["renamed.txt"] = snapshot(folder)["report.txt"]
+    del expected["W01/report.txt"], expected["W01"]
+    restore(cleaned, 12, expected)
+    reference("read", expected, cleaned)
+    print("Peer and TapeCraft renames, replacement and logical deletion verified")
+
+
+def spanned_exchange(root):
+    source, volumes, output = root / "source", root / "set", root / "restore"
+    data = bytes(range(251)) * 5000
+    source.write_bytes(data)
+    logical = "calendar/report"
+    size = 524289
+    info = run("create_spanned_ltfs", source=source, item_path=logical, volume_id="SYN001",
+               volume_name="Synthetic", segment_bytes=size, destination=volumes)
+    require(info["segment_count"] == 3, "missing segments")
+    for n in (3, 2, 1):
+        segment = f"{logical}-LTFSseg{n}"
+        chunk = data[(n - 1) * size:n * size]
+        expected = {"calendar": None, segment: hashlib.sha256(chunk).hexdigest()}
+        for neighbor in (n - 1, n + 1):
+            if 1 <= neighbor <= 3:
+                path = f"{logical}-LTFSseg{neighbor}"
+                expected[path] = {"target": f"/SYN{neighbor:03}/{path}"}
+        reference("segment", expected, volumes / f"SYN{n:03}")
+    run("restore_spanned_ltfs", image=volumes, item_path=logical, destination=output)
+    require((output / Path(logical).name).read_bytes() == data, "reassembled bytes differ")
+    print("Three separate mounts, segment hashes, neighboring link text and reassembly verified")
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--worker":
         with tempfile.TemporaryDirectory(dir="/tmp") as name:
@@ -496,6 +647,9 @@ def main():
     if not sys.argv[1:]:
         subprocess.run(["ltfs", "-V"], check=True, timeout=10)
     failures = []
+    for case in (production_checkpoints, weekly_copies, spanned_exchange):
+        with tempfile.TemporaryDirectory() as directory:
+            case(Path(directory).resolve())
     for producer in ("reference", "tapecraft"):
         print("First writer:", producer)
         with tempfile.TemporaryDirectory() as directory:
@@ -504,7 +658,7 @@ def main():
             except Exception as error:
                 print(producer, "failed:", error)
                 failures.append(producer)
-    require(not failures, f"Failed first writers: {failures}")
+    require(not failures, f"Failed interchanges: {failures}")
     with tempfile.TemporaryDirectory() as directory:
         checkpoints(Path(directory).resolve())
     for variant in BLOCKS:

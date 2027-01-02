@@ -94,6 +94,7 @@ fn desktop_registry_cli_and_mcp_agree_on_every_operation() {
                 | Action::RestoreLtfs
                 | Action::RestoreSpannedLtfs
                 | Action::CreateLtfs
+                | Action::CreateSpannedLtfs
                 | Action::PlanLtfs
                 | Action::ApplyLtfs => json!({"format":true}),
                 Action::CopyFiles => {
@@ -118,6 +119,7 @@ fn desktop_registry_cli_and_mcp_agree_on_every_operation() {
             | Action::RestoreLtfs
             | Action::RestoreSpannedLtfs
             | Action::CreateLtfs
+            | Action::CreateSpannedLtfs
             | Action::PlanLtfs
             | Action::ApplyLtfs => Some("Expected exactly these fields"),
             Action::ExportCatalog => Some("full LTFS UUID"),
@@ -574,6 +576,7 @@ mod ltfs_files {
                 "create_ltfs" => "ltfs_create",
                 "restore_ltfs" => "ltfs_restore",
                 "restore_spanned_ltfs" => "ltfs_spanned_restore",
+                "create_spanned_ltfs" => "ltfs_spanned_create",
                 "plan_ltfs" => "ltfs_plan",
                 "apply_ltfs" => "ltfs_apply",
                 _ => panic!("Unexpected LTFS image command {name}"),
@@ -596,6 +599,34 @@ mod ltfs_files {
 
     fn append(image: &Path, source: &Path) -> Value {
         json!({"image":image,"source":source,"change":"append","item_path":"week-02","new_path":""})
+    }
+
+    fn no_paths(image: &Path, change: &str) -> Value {
+        json!({"image":image,"source":"","change":change,"item_path":"","new_path":""})
+    }
+
+    fn split_file(source: &Path, destination: &Path) -> Value {
+        let mut args = create(source, destination);
+        args["item_path"] = json!(ITEM);
+        args["segment_bytes"] = json!(2);
+        args
+    }
+
+    fn rejected(root: &Path, tool: &str, args: Value) {
+        let cli = binary()
+            .args(["run", tool, &args.to_string()])
+            .output()
+            .unwrap();
+        assert!(!cli.status.success(), "{tool}: {args}");
+        let replies = messages(root, &[init(), call(1, tool, args)]);
+        let error = &replies[1]["result"];
+        assert_eq!(error["isError"], true, "{error}");
+        let reason = error["content"][0]["text"].as_str().unwrap();
+        let stderr = String::from_utf8_lossy(&cli.stderr);
+        assert!(
+            !reason.is_empty() && stderr.contains(reason),
+            "{tool}: {stderr} vs {reason}"
+        );
     }
 
     // Independent SIMH framing for small synthetic partitions. A file mark
@@ -716,6 +747,7 @@ mod ltfs_files {
         let mcp = invoke(Some(root), TOOL, request("mcp"));
         assert_eq!(cli, mcp);
         let info = &cli["details"];
+        assert!(info["media_pool_uuid"].is_null());
         assert_eq!(info["segment_count"], 2);
         assert_eq!(info["volume_count"], 2);
         assert_eq!(info["restored_bytes"], 3);
@@ -752,6 +784,73 @@ mod ltfs_files {
     }
 
     #[test]
+    fn spanned_creation_reassembles_across_transports_and_checks_series_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let source = root.join("original.txt");
+        fs::write(&source, b"abcde").unwrap();
+        let tool = "create_spanned_ltfs";
+        for (writer, reader, version) in [(None, Some(root), "2.4.0"), (Some(root), None, "2.5.0")]
+        {
+            let set = root.join(version);
+            let mut args = split_file(&source, &set);
+            if writer.is_some() {
+                args["xml_version"] = json!(version);
+            }
+            let created = invoke(writer, tool, args.clone());
+            let info = &created["details"];
+            assert_eq!(info["xml_version"], version);
+            assert_eq!(info["written_bytes"], 5);
+            assert_eq!(info["segment_count"], 3);
+            assert_eq!(info["verified_index_hashes"], 3);
+            assert_eq!(info["readback_verified"], true);
+            assert_eq!(info["media_pool_uuid"].as_str().unwrap().len(), 36);
+            for (i, id) in ["ARC001", "ARC002", "ARC003"].into_iter().enumerate() {
+                let part = &info["segments"][i];
+                assert_eq!(part["volume_id"], id);
+                assert_eq!(part["offset"], 2 * i);
+                let current = invoke(reader, "browse_ltfs", browse(&set.join(id), ""));
+                assert_eq!(current["details"]["volume_uuid"], part["uuid"]);
+                assert_eq!(current["details"]["version"], version);
+                assert_eq!(
+                    current["details"]["ltfs"]["ltfs.mediaPool.uuid"],
+                    info["media_pool_uuid"]
+                );
+            }
+            rejected(root, tool, args);
+            let dest = root.join(format!("out-{version}"));
+            let restored = invoke(
+                reader,
+                "restore_spanned_ltfs",
+                json!({"image":set,"item_path":ITEM,"destination":dest}),
+            );
+            assert_eq!(restored["details"]["sha256"], info["sha256"]);
+            assert_eq!(
+                restored["details"]["media_pool_uuid"],
+                info["media_pool_uuid"]
+            );
+            assert_eq!(fs::read(dest.join("letter.txt")).unwrap(), b"abcde");
+        }
+        let never = root.join("never");
+        for (key, bad) in [
+            ("volume_id", json!("ARC998")),
+            ("volume_id", json!("ARCXYZ")),
+            ("item_path", json!("../bad")),
+            ("item_path", json!("letter-LTFSseg1")),
+            ("source", json!(root.join("2.4.0"))),
+            ("segment_bytes", json!(0)),
+            ("segment_bytes", json!("2")),
+            ("segment_bytes", json!(10)),
+            ("xml_version", json!("2.5.1")),
+        ] {
+            let mut args = split_file(&source, &never);
+            args[key] = bad;
+            rejected(root, tool, args);
+            assert!(!never.exists());
+        }
+    }
+
+    #[test]
     fn cli_and_mcp_share_optional_create_xml_versions_and_reject_invalid_values() {
         const TOOL: &str = "create_ltfs";
         let dir = tempfile::tempdir().unwrap();
@@ -773,15 +872,48 @@ mod ltfs_files {
         assert_eq!(catalog, replies[1]["result"]["tools"]);
         for tool in catalog.as_array().unwrap() {
             let schema = &tool["inputSchema"];
+            if matches!(tool["name"].as_str(), Some("plan_ltfs" | "apply_ltfs")) {
+                let fields = &schema["properties"];
+                for (key, default) in [
+                    ("comment", json!("")),
+                    ("placement", json!("data")),
+                    ("incremental_interval", json!(0)),
+                ] {
+                    assert_eq!(fields[key]["default"], default);
+                    assert!(!schema["required"].as_array().unwrap().contains(&json!(key)));
+                }
+                assert_eq!(fields["incremental_interval"]["maximum"], 32);
+                assert_eq!(fields["placement"]["enum"], json!(["data", "index"]));
+                assert_eq!(fields["comment"]["maxLength"], 65_536);
+                for action in ["commit", "sync", "lock", "unlock", "permlock"] {
+                    assert!(
+                        fields["change"]["enum"]
+                            .as_array()
+                            .unwrap()
+                            .contains(&json!(action))
+                    );
+                }
+            }
             let field = schema["properties"].get("xml_version");
-            if tool["name"] == TOOL {
+            if tool["name"] == TOOL || tool["name"] == "create_spanned_ltfs" {
                 let field = field.unwrap();
                 assert_eq!(field["type"], "string");
                 assert_eq!(field["default"], "2.4.0");
                 assert_eq!(field["enum"], json!(["2.4.0", "2.5.0"]));
                 assert_eq!(
                     schema["required"],
-                    json!(["source", "volume_id", "volume_name", "destination"])
+                    if tool["name"] == TOOL {
+                        json!(["source", "volume_id", "volume_name", "destination"])
+                    } else {
+                        json!([
+                            "source",
+                            "item_path",
+                            "volume_id",
+                            "volume_name",
+                            "segment_bytes",
+                            "destination"
+                        ])
+                    }
                 );
             } else {
                 assert!(field.is_none());
@@ -813,16 +945,7 @@ mod ltfs_files {
         ] {
             let mut args = create(&src, &dest);
             args["xml_version"] = invalid;
-            let cli = binary()
-                .args(["run", TOOL, &args.to_string()])
-                .output()
-                .unwrap();
-            assert!(!cli.status.success());
-            let replies = messages(root, &[init(), call(1, TOOL, args)]);
-            let error = &replies[1]["result"];
-            assert_eq!(error["isError"], true);
-            let reason = error["content"][0]["text"].as_str().unwrap();
-            assert!(!reason.is_empty() && String::from_utf8_lossy(&cli.stderr).contains(reason));
+            rejected(root, TOOL, args);
             assert!(!dest.exists());
         }
     }
@@ -912,6 +1035,172 @@ mod ltfs_files {
             before,
             "Updating a copy modified the input partitions"
         );
+    }
+
+    #[test]
+    fn advanced_append_reviews_options_and_restores_incremental_and_full_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let original = root.join("original");
+        let weekly = root.join("weekly");
+        fs::create_dir(&weekly).unwrap();
+        fs::write(weekly.join("a"), b"a").unwrap();
+        fs::write(weekly.join("b"), b"b").unwrap();
+        let mut create_request = create(&weekly, &original);
+        create_request["xml_version"] = json!("2.5.0");
+        invoke(None, "create_ltfs", create_request);
+        let mut args = append(&original, &weekly);
+        args["comment"] = json!("January · 2");
+        args["placement"] = json!("index");
+        args["incremental_interval"] = json!(1);
+        let plan = invoke(None, "plan_ltfs", args.clone());
+        assert_eq!(plan, invoke(Some(root), "plan_ltfs", args.clone()));
+        assert_eq!(plan["details"]["incremental_count"], 2);
+        assert_eq!(plan["details"]["generation"], 5);
+        let copy = root.join("copy");
+        args["destination"] = json!(copy);
+        args["plan_id"] = plan["details"]["plan_id"].clone();
+        for (field, value) in [
+            ("comment", json!("January · 3")),
+            ("placement", json!("data")),
+            ("incremental_interval", json!(2)),
+        ] {
+            let mut altered = args.clone();
+            altered[field] = value;
+            rejected(root, "apply_ltfs", altered);
+            assert!(!copy.exists());
+        }
+        let applied = invoke(Some(root), "apply_ltfs", args.clone());
+        for key in ["placement", "comment", "incremental_interval"] {
+            assert_eq!(applied["details"][key], args[key]);
+            assert_eq!(plan["details"][key], args[key]);
+        }
+        let latest = invoke(None, "browse_ltfs", browse(&copy, ""));
+        let info = &latest["details"];
+        assert_eq!(info["ltfs"]["ltfs.commitMessage"], args["comment"]);
+        assert_eq!(info["generations"], json!([1, 2, 3, 4, 5]));
+        let rows = info["preview"].as_array().unwrap();
+        for item in ["week-02/a", "week-02/b"] {
+            let row = rows.iter().find(|row| row["path"] == item).unwrap();
+            assert_eq!(row["ltfs"]["ltfs.partition"], info["index_partition"]);
+        }
+        for (generation, kind, expected) in [
+            ("2", "Incr", 1),
+            ("3", "Full", 1),
+            ("4", "Incr", 2),
+            ("5", "Full", 2),
+        ] {
+            let view = invoke(Some(root), "browse_ltfs", browse(&copy, generation));
+            assert_eq!(view["details"]["ltfs"]["ltfs.indexType"], kind);
+            let dest = root.join(generation);
+            invoke(None, "restore_ltfs", restore(&copy, generation, &dest));
+            assert_eq!(
+                fs::read_dir(dest.join("week-02")).unwrap().count(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn mcp_commit_limit_counts_utf8_bytes_and_rejects_malformed_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let source = root.join("tree");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("sample"), b"sample").unwrap();
+        let image = root.join("original");
+        invoke(None, "create_ltfs", create(&source, &image));
+        // Avoid platform-specific limits on the length of a CLI argument.
+        let mut request = no_paths(&image, "commit");
+        request["comment"] = json!("é".repeat(32_768));
+        let plan = invoke(Some(root), "plan_ltfs", request.clone());
+        assert_eq!(plan["details"]["comment"], request["comment"]);
+        request["comment"] = json!("é".repeat(32_769));
+        let replies = messages(root, &[init(), call(1, "plan_ltfs", request)]);
+        assert_eq!(replies[1]["result"]["isError"], true);
+        for (field, bad) in [
+            ("comment", json!("  ")),
+            ("comment", json!("invalid\rbreak")),
+            ("comment", json!(false)),
+            ("new_path", json!("rename")),
+            ("source", json!(source)),
+            ("placement", json!("index")),
+            ("incremental_interval", json!(1)),
+        ] {
+            let mut request = no_paths(&image, "commit");
+            request["comment"] = json!("Comment");
+            request[field] = bad;
+            rejected(root, "plan_ltfs", request);
+        }
+    }
+
+    #[test]
+    fn comment_sync_and_lock_copy_transitions_leave_the_original_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let source = root.join("tree");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("sample"), b"sample").unwrap();
+        let original = root.join("original");
+        invoke(None, "create_ltfs", create(&source, &original));
+        let bytes = |dir: &Path| ["index.tap", "data.tap"].map(|p| fs::read(dir.join(p)).unwrap());
+        let before = bytes(&original);
+        for (field, value) in [
+            ("placement", json!("unknown")),
+            ("comment", Value::Null),
+            ("incremental_interval", json!(1)),
+            ("incremental_interval", json!(33)),
+            ("incremental_interval", json!(-1)),
+            ("incremental_interval", json!("1")),
+        ] {
+            let mut args = append(&original, &source);
+            args[field] = value;
+            rejected(root, "plan_ltfs", args);
+        }
+        rejected(root, "plan_ltfs", no_paths(&original, "commit"));
+        let mut current = original.clone();
+        for (operation, generation, state) in [
+            ("commit", 2, "unlocked"),
+            ("sync", 2, "unlocked"),
+            ("lock", 3, "locked"),
+            ("unlock", 4, "unlocked"),
+            ("permlock", 5, "permlocked"),
+        ] {
+            let mut request = no_paths(&current, operation);
+            request["comment"] = json!("Review ✓");
+            if operation != "commit" {
+                rejected(root, "plan_ltfs", request.clone());
+                request = no_paths(&current, operation);
+            }
+            let mut bad = request.clone();
+            bad["item_path"] = json!("sample");
+            rejected(root, "plan_ltfs", bad);
+            let preview = invoke(Some(root), "plan_ltfs", request.clone());
+            assert_eq!(preview, invoke(None, "plan_ltfs", request.clone()));
+            let dest = root.join(operation);
+            request["destination"] = json!(dest);
+            request["plan_id"] = preview["details"]["plan_id"].clone();
+            let result = invoke(None, "apply_ltfs", request);
+            assert_eq!(result["details"]["readback_verified"], true);
+            let listing = invoke(Some(root), "browse_ltfs", browse(&dest, ""));
+            for entry in [&preview, &result, &listing] {
+                assert_eq!(entry["details"]["generation"], generation);
+                assert_eq!(entry["details"]["lock_state"], state);
+                assert_eq!(entry["details"]["locked"], state != "unlocked");
+            }
+            if generation == 2 {
+                assert_eq!(listing["details"]["ltfs"]["ltfs.commitMessage"], "Review ✓");
+            }
+            if operation == "sync" {
+                assert_eq!(bytes(&current), bytes(&dest));
+            }
+            if state != "unlocked" {
+                rejected(root, "plan_ltfs", append(&dest, &source));
+            }
+            current = dest;
+        }
+        rejected(root, "plan_ltfs", no_paths(&current, "unlock"));
+        assert_eq!(bytes(&original), before);
     }
 
     #[test]
@@ -1009,9 +1298,19 @@ mod ltfs_files {
                         "image":image, "item_path":ITEM, "destination":outside
                     }),
                 ),
+                call(
+                    9,
+                    "create_spanned_ltfs",
+                    split_file(&dir.path().join("private.txt"), &allowed),
+                ),
+                call(
+                    10,
+                    "create_spanned_ltfs",
+                    split_file(&source.join("sample"), &outside),
+                ),
             ],
         );
-        assert_eq!(replies.len(), 9);
+        assert_eq!(replies.len(), 11);
         for (reply, reason) in replies[1..].iter().zip([
             "read root",
             "read root",
@@ -1019,6 +1318,8 @@ mod ltfs_files {
             "read root",
             "write root",
             "read root",
+            "read root",
+            "write root",
             "read root",
             "write root",
         ]) {
@@ -1137,10 +1438,13 @@ fn label_full_and_incremental_previews_are_distinct_in_both_transports() {
     delta.location.block += 3;
     let mut label = parse_label(&pair.label_a).unwrap();
     let mut full = parse_index(&pair.index_a).unwrap();
+    full.comment = Some("Reviewed".into());
     let mut documents = Vec::new();
     for version in ["2.2.0", "2.3.0", "2.4.0", "2.5.0"] {
         label.version = version.into();
         full.version = version.into();
+        full.locked = version != "2.2.0";
+        full.permanently_locked = version == "2.5.0";
         documents.push((
             version,
             "ltfs_label_xml",
@@ -1182,6 +1486,15 @@ fn label_full_and_incremental_previews_are_distinct_in_both_transports() {
         if evidence == "ltfs_index_xml" {
             assert_eq!(reply["details"]["incremental"], incremental);
             assert_eq!(reply["details"]["total_bytes"].is_null(), incremental);
+            if !incremental {
+                assert_eq!(reply["details"]["comment"], "Reviewed");
+                let expected = match version {
+                    "2.2.0" => "unlocked",
+                    "2.5.0" => "permlocked",
+                    _ => "locked",
+                };
+                assert_eq!(reply["details"]["lock_state"], expected);
+            }
         }
     }
 }

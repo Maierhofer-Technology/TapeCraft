@@ -13,6 +13,7 @@ pub use tapecraft_ltfs::validate_volume;
 use tapecraft_scsi as scsi;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const MAX_LTFS_COMMENT_BYTES: usize = 65_536;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Field {
@@ -20,7 +21,11 @@ pub enum Field {
     XmlVersion,
     Generation,
     ItemPath,
+    SegmentBytes,
     Change,
+    Comment,
+    Placement,
+    IncrementalInterval,
     NewPath,
     PlanId,
     Source,
@@ -49,7 +54,11 @@ impl Field {
             Self::XmlVersion => "xml_version",
             Self::Generation => "generation",
             Self::ItemPath => "item_path",
+            Self::SegmentBytes => "segment_bytes",
             Self::Change => "change",
+            Self::Comment => "comment",
+            Self::Placement => "placement",
+            Self::IncrementalInterval => "incremental_interval",
             Self::NewPath => "new_path",
             Self::PlanId => "plan_id",
             Self::Source => "source",
@@ -72,23 +81,54 @@ impl Field {
         }
     }
 
-    fn schema(self) -> Value {
+    fn schema(self, action: Action) -> Value {
         match self {
+            Self::Source if matches!(action, PlanLtfs | ApplyLtfs) => {
+                json!({"type":"string","description":"Absolute folder for append, absolute file for add/replace, empty otherwise."})
+            }
+            Self::Source if action == CreateSpannedLtfs => {
+                json!({"type":"string","minLength":1,"description":"Absolute path of a single regular file."})
+            }
+            Self::VolumeId if action == CreateSpannedLtfs => {
+                json!({"type":"string","pattern":"^[A-Z0-9]{3}[0-9]{3}$","description":"First VOLSER, e.g. ARC001. CLN is reserved. The final three digits increment up to 999."})
+            }
+            Self::Image if action == RestoreSpannedLtfs => {
+                json!({"type":"string","minLength":1,"description":"Absolute directory containing 2–32 volume folders, each with index.tap and data.tap."})
+            }
+            Self::ItemPath if matches!(action, CreateSpannedLtfs | RestoreSpannedLtfs) => {
+                json!({"type":"string","minLength":1,"description":"Original relative LTFS file path without segment suffix."})
+            }
+            Self::Query if action == BrowseLtfs => {
+                json!({"type":"string","description":"Filter by path, empty for all."})
+            }
             Self::Image => {
                 json!({"type":"string","minLength":1,"description":"Absolute directory containing index.tap and data.tap."})
             }
             Self::XmlVersion => {
-                json!({"type":"string","enum":XML_VERSIONS,"default":XML_VERSIONS[0],
+                json!({"type":"string","enum":XML_VERSIONS,
                     "description":"LTFS label and initial Full Index versions. Use 2.4.0 for exchange with the open reference software. Choose 2.5.0 only when all writers support it."})
             }
             Self::Generation => {
                 json!({"type":"string","pattern":"^([1-9][0-9]*)?$","description":"Generation number or empty for latest."})
             }
             Self::ItemPath => {
-                json!({"type":"string","description":"Relative LTFS path with / separators. Empty for whole-volume restore or recovery."})
+                json!({"type":"string","description":"Relative LTFS path with / separators. Empty for whole-volume restore, commit, lock changes, sync or recovery."})
+            }
+            Self::SegmentBytes => {
+                json!({"type":"integer","minimum":1,"description":"Maximum bytes per volume. Choose a size that splits the source into 2–32 segments."})
             }
             Self::Change => {
-                json!({"type":"string","enum":["append","add","replace","rename","delete","recover"]})
+                json!({"type":"string","enum":["append","add","replace","rename","delete","commit","sync","recover","lock","unlock","permlock"],
+                    "description":"Commit records a comment. Sync copies without advancing the generation. Recover copies confirmed prefixes. Lock changes affect only the new copy's advisory LTFS lock. A permanent lock cannot be cleared on that copy."})
+            }
+            Self::Comment => {
+                json!({"type":"string","maxLength":MAX_LTFS_COMMENT_BYTES,"description":"NFC index comment up to 65536 UTF-8 bytes. Required for commit. Leave empty for sync, lock changes or recovery."})
+            }
+            Self::Placement => {
+                json!({"type":"string","enum":["data","index"],"description":"Partition for new file contents. Index placement applies only to append, add or replace."})
+            }
+            Self::IncrementalInterval => {
+                json!({"type":"integer","minimum":0,"maximum":32,"description":"Maximum consecutive Incremental Indexes between Full Indexes during append on LTFS 2.5.0. Use zero to disable."})
             }
             Self::NewPath => {
                 json!({"type":"string","description":"New relative path for rename. Empty otherwise."})
@@ -142,10 +182,14 @@ pub struct Spec {
 }
 
 impl Spec {
-    fn optional_default(&self, field: Field) -> Option<&'static str> {
+    fn optional_default(&self, field: Field) -> Option<Value> {
         match (self.action, field) {
-            (IndexTape | ReadTape | WriteTape, Catalog) => Some(""),
-            (CreateLtfs, XmlVersion) => Some(XML_VERSIONS[0]),
+            (IndexTape | ReadTape | WriteTape, Catalog) | (PlanLtfs | ApplyLtfs, Comment) => {
+                Some(json!(""))
+            }
+            (CreateLtfs | CreateSpannedLtfs, XmlVersion) => Some(json!(XML_VERSIONS[0])),
+            (PlanLtfs | ApplyLtfs, Placement) => Some(json!("data")),
+            (PlanLtfs | ApplyLtfs, IncrementalInterval) => Some(json!(0)),
             _ => None,
         }
     }
@@ -158,28 +202,17 @@ impl Spec {
             )
     }
     pub fn tool(&self) -> Value {
-        let properties: serde_json::Map<_, _> = self
-            .fields
-            .iter()
-            .map(|field| {
-                let schema = if *field == Source && matches!(self.action, PlanLtfs | ApplyLtfs) {
-                    json!({"type":"string","description":"Absolute folder for append, absolute file for add/replace, empty for rename/delete/recover."})
-                } else if *field == Image && self.action==RestoreSpannedLtfs {
-                    json!({"type":"string","minLength":1,"description":"Absolute directory containing 2–32 volume folders, each with index.tap and data.tap."})
-                } else if *field == ItemPath && self.action==RestoreSpannedLtfs {
-                    json!({"type":"string","minLength":1,"description":"Original relative LTFS file path without segment suffix."})
-                } else if *field == Query && self.action == BrowseLtfs {
-                    json!({"type":"string","description":"Filter by path, empty for all."})
-                } else { field.schema() };
-                (field.key().into(), schema)
-            })
-            .collect();
-        let required: Vec<_> = self
-            .fields
-            .iter()
-            .filter(|&&f| self.optional_default(f).is_none())
-            .map(|f| f.key())
-            .collect();
+        let mut properties = serde_json::Map::new();
+        let mut required = Vec::new();
+        for &field in self.fields {
+            let mut schema = field.schema(self.action);
+            if let Some(value) = self.optional_default(field) {
+                schema["default"] = value;
+            } else {
+                required.push(field.key());
+            }
+            properties.insert(field.key().into(), schema);
+        }
         json!({"name":self.name, "title":self.label, "description":self.help,
         "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
         "annotations":{
@@ -207,6 +240,7 @@ pub enum Action {
     RestoreLtfs,
     RestoreSpannedLtfs,
     CreateLtfs,
+    CreateSpannedLtfs,
     PlanLtfs,
     ApplyLtfs,
     CopyFiles,
@@ -377,11 +411,35 @@ pub const COMMANDS: &[Spec] = &[
         fields: &[Source, VolumeId, VolumeName, XmlVersion, Destination],
     },
     Spec {
+        action: CreateSpannedLtfs,
+        name: "create_spanned_ltfs",
+        label: "Create spanned file",
+        help: "Split one file across 2–32 offline LTFS volumes and verify the result. Each volume gets its own folder.",
+        fields: &[
+            Source,
+            ItemPath,
+            VolumeId,
+            VolumeName,
+            XmlVersion,
+            SegmentBytes,
+            Destination,
+        ],
+    },
+    Spec {
         action: PlanLtfs,
         name: "plan_ltfs",
         label: "Plan LTFS update",
-        help: "Preview a new LTFS generation or recovery of the last confirmed pair. Review the change and bytes before applying the returned plan ID.",
-        fields: &[Image, Change, Source, ItemPath, NewPath],
+        help: "Preview a new generation, a verified copy or recovery. Review the change and bytes before applying the returned plan ID.",
+        fields: &[
+            Image,
+            Change,
+            Source,
+            ItemPath,
+            NewPath,
+            Comment,
+            Placement,
+            IncrementalInterval,
+        ],
     },
     Spec {
         action: ApplyLtfs,
@@ -394,6 +452,9 @@ pub const COMMANDS: &[Spec] = &[
             Source,
             ItemPath,
             NewPath,
+            Comment,
+            Placement,
+            IncrementalInterval,
             PlanId,
             Destination,
         ],
@@ -425,7 +486,11 @@ struct Arguments {
     xml_version: Option<String>,
     generation: Option<String>,
     item_path: Option<String>,
+    segment_bytes: Option<u64>,
     change: Option<String>,
+    comment: Option<String>,
+    placement: Option<String>,
+    incremental_interval: Option<u64>,
     new_path: Option<String>,
     plan_id: Option<String>,
     source: Option<String>,
@@ -485,7 +550,7 @@ pub fn execute(name: &str, args: Value, access: &Access) -> Result<Outcome, Stri
     let object = args.as_object_mut().ok_or("Arguments must be an object")?;
     for &field in spec.fields {
         if let Some(value) = spec.optional_default(field) {
-            object.entry(field.key()).or_insert_with(|| json!(value));
+            object.entry(field.key()).or_insert(value);
         }
     }
     if object.len() != spec.fields.len() || spec.fields.iter().any(|f| args[f.key()].is_null()) {
@@ -598,7 +663,8 @@ pub fn execute(name: &str, args: Value, access: &Access) -> Result<Outcome, Stri
                     "payload_read": false}),
             )
         }
-        BrowseLtfs | RestoreLtfs | RestoreSpannedLtfs | CreateLtfs | PlanLtfs | ApplyLtfs => {
+        BrowseLtfs | RestoreLtfs | RestoreSpannedLtfs | CreateLtfs | CreateSpannedLtfs
+        | PlanLtfs | ApplyLtfs => {
             return image::run(spec.action, input, access);
         }
         InspectLtfs => {

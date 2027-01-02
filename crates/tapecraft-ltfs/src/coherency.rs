@@ -6,6 +6,8 @@
 //! TapeCraft applies a narrower safety policy to a proposed append.
 
 pub mod host;
+pub mod memory;
+pub mod protection;
 pub mod refresh;
 
 const CLIENT_BYTES: usize = 43;
@@ -26,6 +28,7 @@ pub enum Problem {
     Changed,
     ConflictingMemory,
     InvalidBudget,
+    InsufficientMemory,
     UnknownCapacity,
     IndexPartitionFull,
     DataPartitionFull,

@@ -3,12 +3,13 @@
 //! requirement. Missing or unreadable MAM does not invalidate an index.
 
 use super::{Problem, check_uuid};
-use crate::standard::{Index, Label, VERSION, check_index_version};
+use crate::standard::{Index, Label, check_index_version};
+use std::collections::BTreeMap;
 use unicode_segmentation::UnicodeSegmentation;
 
 const INVALID: Problem = Problem::InvalidHostFields;
 const CONFLICT: Problem = Problem::ConflictingMemory;
-const TEXT_BYTES: usize = 160;
+pub(super) const TEXT_BYTES: usize = 160;
 const UTF8: u8 = 0x81;
 
 /// Attribute IDs paired with their exact wire values. Keep mandatory and
@@ -44,7 +45,7 @@ pub fn application_format(
     Ok((0x080b, padded(version, 16)?))
 }
 
-/// Mandatory Table 19 values for a new volume in the current format.
+/// Mandatory Table 19 values for a new volume in a supported format.
 /// Supply the company and product version used in the creator.
 pub fn encode_formatter(
     label: &Label,
@@ -52,8 +53,7 @@ pub fn encode_formatter(
     product: &str,
     version: &str,
 ) -> Result<Fields, Problem> {
-    if label.version != VERSION
-        || !vendor.is_ascii()
+    if !vendor.is_ascii()
         || vendor.trim().is_empty()
         || product.len() > 27
         || version.trim().is_empty()
@@ -67,6 +67,57 @@ pub fn encode_formatter(
         (0x0802, padded(version, 8)?),
         application_format(label, None)?,
     ])
+}
+
+/// Annex C.4. Supply the original six bytes from a validated VOL1 and the
+/// selected index. Pass an empty slice for absent or unreadable MAM. Never
+/// substitute the running application or a later barcode for format-time data.
+pub fn identity_attributes<'a>(
+    serial: &'a str,
+    index: &'a Index,
+    physical_partition: u8,
+    fields: &[(u16, &'a [u8])],
+) -> Result<BTreeMap<&'static str, &'a str>, Problem> {
+    if serial.len() != 6
+        || !serial.bytes().all(|b| (32..=126).contains(&b))
+        || physical_partition != 0
+        || fields.len() > 256
+    {
+        return Err(INVALID);
+    }
+    check_uuid(&index.uuid)?;
+    let mut values = BTreeMap::from([
+        ("ltfs.volumeSerial", serial),
+        ("ltfs.volumeName", &index.volume_name),
+        ("ltfs.volumeUUID", &index.uuid),
+    ]);
+    for &(id, bytes) in fields {
+        let (name, width) = match id {
+            0x0800 => ("ltfs.mamApplicationVendor", 8),
+            0x0802 => ("ltfs.mamApplicationVersion", 8),
+            0x0806 => ("ltfs.mamBarcode", 32),
+            0x080b => ("ltfs.mamApplicationFormatVersion", 16),
+            _ => continue,
+        };
+        if bytes.len() != width || !bytes.iter().all(|b| (32..=126).contains(b)) {
+            return Err(INVALID);
+        }
+        let value = std::str::from_utf8(bytes.trim_ascii_end()).map_err(|_| INVALID)?;
+        if values.insert(name, value).is_some() {
+            return Err(INVALID);
+        }
+    }
+    Ok(values)
+}
+
+/// Annex C.4 note 3. The only write for a new sticker is 0806h on
+/// physical partition zero. No VOL1, XML or other MAM data is rewritten.
+pub fn barcode_change(value: &str) -> Result<super::memory::Attribute, Problem> {
+    Ok(super::memory::Attribute {
+        partition: 0,
+        id: 0x0806,
+        value: padded(value, 32)?,
+    })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -254,7 +305,8 @@ impl<'a> Mirrors<'a> {
             fields.push((0x0803, encode_text(name, "")?));
         }
         if let Some(barcode) = self.barcode {
-            fields.push((0x0806, padded(barcode, 32)?));
+            let change = barcode_change(barcode)?;
+            fields.push((change.id, change.value));
         }
         if has_pool {
             let name = pool_part(self.pool.name.unwrap_or(""))?;

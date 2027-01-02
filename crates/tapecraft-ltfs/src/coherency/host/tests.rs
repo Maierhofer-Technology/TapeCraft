@@ -346,3 +346,44 @@ fn name_update_preserves_pool_identity_and_memory_suffix() {
     assert_eq!(read.pool.name, None);
     assert_eq!(read.additional_info, old.additional_info);
 }
+
+#[test]
+fn sticker_changes_only_the_barcode_view_and_keeps_formatter_identity() {
+    let current = index(&[]);
+    let mut values = encode_formatter(&label(), "Company", "Writer", "1.2").unwrap();
+    let new = barcode_change("ZX9876L8").unwrap();
+    assert_eq!((new.partition, new.id), (0, 0x0806));
+    assert_eq!(new.value, b"ZX9876L8                        ");
+    values.push((new.id, new.value));
+    let observed = fields(&values);
+    let attrs = identity_attributes("LAB001", &current, 0, &observed).unwrap();
+    assert_eq!(attrs.len(), 7);
+    assert_eq!(attrs["ltfs.volumeSerial"], "LAB001");
+    assert_eq!(attrs["ltfs.volumeUUID"], VOL);
+    assert_eq!(attrs["ltfs.volumeName"], "Week");
+    assert_eq!(attrs["ltfs.mamBarcode"], "ZX9876L8");
+    assert_eq!(attrs["ltfs.mamApplicationVendor"], "Company");
+    assert_eq!(attrs["ltfs.mamApplicationVersion"], "1.2");
+    assert_eq!(attrs["ltfs.mamApplicationFormatVersion"], "2.5.0");
+    let plain = identity_attributes("      ", &current, 0, &[]).unwrap();
+    assert_eq!(plain.len(), 3);
+    assert_eq!(plain["ltfs.volumeSerial"], "      ");
+    assert_eq!(
+        identity_attributes("LAB001", &current, 1, &observed),
+        Err(INVALID)
+    );
+    for malformed in [b"too short".as_slice(), &[0; 32], &[0xff; 32]] {
+        assert_eq!(
+            identity_attributes("LAB001", &current, 0, &[(0x0806, malformed)]),
+            Err(INVALID)
+        );
+    }
+    values.push((0x0800, b"Another ".to_vec()));
+    assert_eq!(
+        identity_attributes("LAB001", &current, 0, &fields(&values)),
+        Err(INVALID)
+    );
+    for bad in ["bad\n", "☃", &"X".repeat(33)] {
+        assert!(barcode_change(bad).is_err());
+    }
+}

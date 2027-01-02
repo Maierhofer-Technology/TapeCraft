@@ -6,6 +6,57 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::{SystemTime, UNIX_EPOCH};
 use unicode_normalization::UnicodeNormalization;
 
+mod checkpoints;
+
+#[derive(Debug, PartialEq)]
+pub struct Options<'a> {
+    pub comment: &'a str,
+    pub placement: &'a str,
+    pub incremental_interval: u64,
+}
+
+impl Default for Options<'_> {
+    fn default() -> Self {
+        Self {
+            comment: "",
+            placement: "data",
+            incremental_interval: 0,
+        }
+    }
+}
+
+impl Options<'_> {
+    fn check(&self, change: &Change) -> Result<()> {
+        if change.lock().is_some() && (self != &Self::default() || !change.item_path.is_empty()) {
+            return Err("An advisory lock change must be a separate transaction.".into());
+        }
+        if matches!(change.kind, "sync" | "recover") && self != &Self::default() {
+            return Err("Sync and recovery preserve the existing indexes.".into());
+        }
+        if change.kind == "commit"
+            && (self.comment.trim().is_empty() || !change.item_path.is_empty())
+        {
+            return Err("Commit needs a message and no item path.".into());
+        }
+        if self.comment.len() > 65_536
+            || self.comment.contains('\r')
+            || !unicode_normalization::is_nfc(self.comment)
+        {
+            return Err("Use an NFC comment up to 64 KiB with LF line breaks.".into());
+        }
+        if self.incremental_interval > 32
+            || (self.incremental_interval != 0 && change.kind != "append")
+        {
+            return Err("Use interval 0, or 1 to 32 for LTFS 2.5 appends.".into());
+        }
+        match self.placement {
+            "data" => Ok(()),
+            "index" if matches!(change.kind, "append" | "add" | "replace") => Ok(()),
+            _ => Err("Choose data placement, or index for append, add or replace.".into()),
+        }
+    }
+}
+
 pub struct Change<'a> {
     pub kind: &'a str,
     pub source: Option<&'a Path>,
@@ -13,7 +64,47 @@ pub struct Change<'a> {
     pub new_path: &'a str,
 }
 
-fn creator() -> String {
+impl Change<'_> {
+    /// Translate an explicit Annex C.4 access to a proposal. None is a
+    /// read, Some(bytes) a write. Reading the comment is passive and uses
+    /// the browse projection instead. Never call this on stored xattrs.
+    /// Applying any proposal still requires the ordinary reviewed plan.
+    pub fn from_control<'a>(
+        name: &str,
+        write: Option<&'a [u8]>,
+    ) -> Result<Option<(Change<'static>, Options<'a>)>> {
+        let (kind, comment) = match (name, write) {
+            ("ltfs.sync", _) => ("sync", ""),
+            ("ltfs.commitMessage", Some(value)) => {
+                ("commit", std::str::from_utf8(value).map_err(error)?)
+            }
+            _ => return Ok(None),
+        };
+        let change = Change {
+            kind,
+            source: None,
+            item_path: "",
+            new_path: "",
+        };
+        let options = Options {
+            comment,
+            ..Default::default()
+        };
+        options.check(&change)?;
+        Ok(Some((change, options)))
+    }
+
+    fn lock(&self) -> Option<u32> {
+        match self.kind {
+            "unlock" => Some(0),
+            "lock" => Some(1),
+            "permlock" => Some(2),
+            _ => None,
+        }
+    }
+}
+
+pub(super) fn creator() -> String {
     format!(
         "Maierhofer TapeCraft {} - {} - tapecraft",
         env!("CARGO_PKG_VERSION"),
@@ -21,7 +112,7 @@ fn creator() -> String {
     )
 }
 
-fn uuid() -> Result<String> {
+pub(super) fn uuid() -> Result<String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(error)?;
     bytes[6] = bytes[6] & 15 | 64;
@@ -37,7 +128,7 @@ fn uuid() -> Result<String> {
     ))
 }
 
-fn timestamp() -> Result<String> {
+pub(super) fn timestamp() -> Result<String> {
     let dt = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(error)?;
@@ -71,7 +162,7 @@ fn timestamp() -> Result<String> {
     Err("Unsupported date.".into())
 }
 
-fn portable(path: &str) -> Result<()> {
+pub(super) fn portable(path: &str) -> Result<()> {
     if path.len() > 4096 || path.split('/').count() > 60 || !unicode_normalization::is_nfc(path) {
         return Err("Use a portable NFC path up to 60 components.".into());
     }
@@ -100,7 +191,14 @@ impl Incoming {
             files: vec![],
         };
         let item = change.item_path;
-        if change.kind != "create" {
+        if change.lock().is_some()
+            && change.source.is_none()
+            && change.item_path.is_empty()
+            && change.new_path.is_empty()
+        {
+            return Ok(batch);
+        }
+        if !matches!(change.kind, "create" | "commit") {
             portable(item)?;
         }
         if change.kind != "rename" && !change.new_path.is_empty() {
@@ -123,7 +221,7 @@ impl Incoming {
                 if bytes>archive::tape::MAX_BYTES {return Err("File exceeds 10 TB.".into());}
                 batch.files.push((src.to_owned(),archive::Entry{path:item.into(),bytes,sha256:digest(&mut file)?}));
             }
-            ("delete",None)=>{},
+            ("delete"|"commit",None)=>{},
             ("rename",None)=>portable(change.new_path)?,
             _=>return Err("Use append with a folder, add or replace with a file, or rename or delete without a source.".into()),
         }
@@ -143,6 +241,16 @@ fn prepare(
     block: u64,
     start: u64,
 ) -> Result<u64> {
+    if let Some(word) = change.lock() {
+        let state = tapecraft_ltfs::coherency::protection::LockState::from_index(index);
+        let lock = state
+            .propose(word)
+            .map_err(|_| "Cannot change this LTFS advisory lock.")?
+            .ok_or("Advisory lock unchanged.")?;
+        index.locked = lock.locked;
+        index.permanently_locked = lock.permanently_locked;
+        return Ok(start);
+    }
     if index.locked || index.permanently_locked || index.entries.iter().any(|e| e.open_for_write) {
         return Err("Cannot update a locked volume or a tree with open files.".into());
     }
@@ -313,19 +421,60 @@ fn prepare(
     Ok(pos)
 }
 
-struct Prepared {
+pub(super) struct Prepared {
     xml: [Vec<u8>; 2],
     inputs: Incoming,
+    payload_side: usize,
+    checkpoints: Vec<Vec<u8>>,
     block: usize,
     prefixes: [String; 2],
     details: Value,
 }
 
-fn assemble(previous: Option<&mut Volume>, mut index: Index, change: &Change) -> Result<Prepared> {
+fn assemble(
+    previous: Option<&mut Volume>,
+    mut index: Index,
+    change: &Change,
+    options: &Options,
+) -> Result<Prepared> {
+    if options.incremental_interval != 0 && index.version != "2.5.0" {
+        return Err("Incremental checkpoints require LTFS 2.5.0.".into());
+    }
     let inputs = Incoming::gather(change)?;
+    let previous_generation = index.generation - 1;
+    let payload_side = usize::from(options.placement == "data");
+    if payload_side == 0
+        && let Some(policy) = &index.policy
+    {
+        for (_, file) in &inputs.files {
+            let name = file
+                .path
+                .rsplit('/')
+                .next()
+                .ok_or("Missing LTFS file name.")?;
+            if file.bytes > 0 && !policy.matches_file(name, file.bytes)? {
+                return Err(
+                    "Index placement conflicts with the LTFS policy. Choose data placement.".into(),
+                );
+            }
+        }
+    }
     let original = previous.as_ref().map(|vol| vol.root.clone());
     let mut prefixes = [String::new(), String::new()];
     let mut ends = [0u64; 2];
+    let bridge = previous
+        .as_ref()
+        .filter(|v| options.incremental_interval != 0 && v.data_tip != previous_generation)
+        .map(|v| v.head().clone());
+    let mut budget = previous
+        .as_ref()
+        .map(|vol| vol.remaining)
+        .unwrap_or_default();
+    let mut xml_left = previous
+        .as_ref()
+        .map_or([2 * tapecraft_ltfs::MAX_INDEX_BYTES; 2], |vol| {
+            [vol.parts[0].remaining_xml, vol.parts[1].remaining_xml]
+        });
     let (a, b, ip, dp, block) = if let Some(vol) = previous {
         if !vol.consistent {
             return Err("Incomplete LTFS image. No updates allowed.".into());
@@ -345,22 +494,55 @@ fn assemble(previous: Option<&mut Volume>, mut index: Index, change: &Change) ->
     };
     index.update_time = timestamp()?;
     index.creator = creator();
-    index.comment = None;
-    let end = prepare(&mut index, change, &inputs, dp, block, b)?;
+    index.comment = (!options.comment.is_empty()).then(|| options.comment.to_owned());
+    let mut counts = [a, b];
+    counts[payload_side] = prepare(
+        &mut index,
+        change,
+        &inputs,
+        [ip, dp][payload_side],
+        block,
+        counts[payload_side],
+    )?;
     index.location = Position {
         partition: dp,
-        block: end + 1,
+        block: counts[1] + 1,
     };
+    let (checkpoints, incremental_count) = checkpoints::build(
+        &mut index,
+        &inputs,
+        options.incremental_interval as usize,
+        block,
+        bridge,
+        &mut budget,
+    )?;
     let data = write_index(&index)?;
     index.previous = Some(index.location);
     index.previous_incremental = None;
     index.location = Position {
         partition: ip,
-        block: a + 1,
+        block: counts[0] + 1,
     };
     let metadata = write_index(&index)?;
     let xml = [metadata, data];
-    let index_bytes = xml.iter().map(|x| x.len() as u64).sum::<u64>();
+    for i in [0, 1] {
+        budget.charge(index.entries.len(), xml[i].len())?;
+        let earlier = if i == 1 { checkpoints.as_slice() } else { &[] };
+        for bytes in earlier.iter().chain([&xml[i]]) {
+            counts[i] += 2 + (bytes.len() as u64).div_ceil(block);
+            xml_left[i] = xml_left[i]
+                .checked_sub(bytes.len())
+                .ok_or("Too much LTFS history metadata.")?;
+        }
+        if counts[i] > records::MAX_RECORDS as u64 {
+            return Err("Update would exceed the partition record limit.".into());
+        }
+    }
+    let index_bytes = xml
+        .iter()
+        .chain(&checkpoints)
+        .map(|x| x.len() as u64)
+        .sum::<u64>();
     let added = inputs.files.iter().map(|(_, f)| f.bytes).sum::<u64>();
     let framed = |n: u64| {
         (n / block) * frame_size(block)
@@ -375,10 +557,18 @@ fn assemble(previous: Option<&mut Volume>, mut index: Index, change: &Change) ->
         .iter()
         .map(|(_, f)| framed(f.bytes))
         .sum::<u64>();
-    let need_ip = ends[0] + 8 + framed(xml[0].len() as u64);
-    let need_dp = ends[1] + data_bytes + 8 + framed(xml[1].len() as u64);
+    let mut required = ends;
+    required[payload_side] += data_bytes;
+    required[0] += 8 + framed(xml[0].len() as u64);
+    for construct in checkpoints.iter().chain([&xml[1]]) {
+        required[1] += 8 + framed(construct.len() as u64);
+    }
+    let [need_ip, need_dp] = required;
     let plan = json!([
-        "ltfs-image-1",
+        "ltfs-image-2",
+        options.comment,
+        options.placement,
+        options.incremental_interval,
         env!("CARGO_PKG_VERSION"),
         index.uuid,
         index.generation,
@@ -398,11 +588,14 @@ fn assemble(previous: Option<&mut Volume>, mut index: Index, change: &Change) ->
     Ok(Prepared {
         xml,
         inputs,
+        payload_side,
+        checkpoints,
         block: block as usize,
         prefixes,
         details: json!({
             "plan_id":plan_id,"change":change.kind,"item_path":change.item_path,"new_path":change.new_path,
-            "previous_generation":index.generation-1,"generation":index.generation,"added_bytes":added,
+            "comment":options.comment,"placement":options.placement,"incremental_interval":options.incremental_interval,
+            "incremental_count":incremental_count,"previous_generation":previous_generation,"generation":index.generation,"added_bytes":added,
             "index_bytes":index_bytes,"data_bytes":data_bytes,"required_bytes":need_ip+need_dp,
             "index_partition_bytes":need_ip,"data_partition_bytes":need_dp,
         }),
@@ -428,6 +621,23 @@ fn stream(batch: &Incoming, block: usize, file: &mut File) -> Result<()> {
             return Err("Source changed during LTFS write.".into());
         }
     }
+    Ok(())
+}
+
+pub(super) fn write_header(f: &mut File, label: &Label, id: &str) -> Result<()> {
+    if !id.is_ascii() || id.len() != 6 {
+        return Err("Expected six ASCII characters.".into());
+    }
+    let mut vol1 = [b' '; 80];
+    vol1[..4].copy_from_slice(b"VOL1");
+    vol1[4..10].copy_from_slice(id.as_bytes());
+    vol1[10] = b'L';
+    vol1[24..28].copy_from_slice(b"LTFS");
+    vol1[79] = b'4';
+    record(f, &vol1)?;
+    record(f, &[])?;
+    record(f, &write_label(label)?)?;
+    record(f, &[])?;
     Ok(())
 }
 
@@ -460,44 +670,47 @@ fn emit(mut origin: Origin, change: &Change, prepared: Prepared, dest: &Path) ->
         Origin::Copy(v) => &v.root,
     };
     let mut out = Output::begin(source, dest)?;
-    // Durability boundary: complete the data partition first. The original
-    // pair is immutable even when either output runs out of space.
-    for i in [1, 0] {
-        let mut f = out.create_file(NAMES[i])?;
+    // Persist both prefixes and all new payload before referencing it,
+    // including explicit IP placement. Commit DP indexes before the IP copy.
+    let mut files = [out.create_file(NAMES[0])?, out.create_file(NAMES[1])?];
+    for (i, f) in files.iter_mut().enumerate() {
         match &mut origin {
             Origin::New { label, id } => {
-                let mut vol1 = [b' '; 80];
-                vol1[..4].copy_from_slice(b"VOL1");
-                vol1[4..10].copy_from_slice(id.as_bytes());
-                vol1[10] = b'L';
-                vol1[24..28].copy_from_slice(b"LTFS");
-                vol1[79] = b'4';
                 label.partition = if i == 0 {
                     label.index_partition
                 } else {
                     label.data_partition
                 };
-                record(&mut f, &vol1)?;
-                record(&mut f, &[])?;
-                record(&mut f, &write_label(label)?)?;
-                record(&mut f, &[])?;
+                write_header(f, label, id)?;
             }
             Origin::Copy(volume) => {
-                if volume.parts[i].prefix(&mut f)? != prepared.prefixes[i] {
+                if volume.parts[i].prefix(f)? != prepared.prefixes[i] {
                     return Err("Image changed while copying.".into());
                 }
             }
         }
-        if i == 1 {
-            stream(&prepared.inputs, prepared.block, &mut f)?;
+        if i == prepared.payload_side {
+            stream(&prepared.inputs, prepared.block, f)?;
         }
-        record(&mut f, &[])?;
-        for chunk in prepared.xml[i].chunks(prepared.block) {
-            record(&mut f, chunk)?;
-        }
-        record(&mut f, &[])?;
         f.sync_all().map_err(error)?;
     }
+    for i in [1, 0] {
+        let f = &mut files[i];
+        let earlier = if i == 1 {
+            prepared.checkpoints.as_slice()
+        } else {
+            &[]
+        };
+        for xml in earlier.iter().chain([&prepared.xml[i]]) {
+            record(f, &[])?;
+            for chunk in xml.chunks(prepared.block) {
+                record(f, chunk)?;
+            }
+            record(f, &[])?;
+        }
+        f.sync_all().map_err(error)?;
+    }
+    drop(files);
     let mut reopened = Volume::open(out.root())?;
     if !reopened.consistent {
         return Err("Incomplete LTFS readback.".into());
@@ -597,7 +810,7 @@ pub fn create_version(
         }],
         ..Index::default()
     };
-    let prepared = assemble(None, index, &change)?;
+    let prepared = assemble(None, index, &change, &Options::default())?;
     emit(Origin::New { label, id }, &change, prepared, dest)
 }
 
@@ -638,36 +851,43 @@ pub(super) fn verify_history(volume: &mut Volume) -> Result<usize> {
     Ok(seen.len())
 }
 
-fn next(volume: &mut Volume, change: &Change) -> Result<Prepared> {
+pub(super) fn next(volume: &mut Volume, change: &Change, options: &Options) -> Result<Prepared> {
     if !volume.consistent {
         return Err("No update allowed on an inconsistent LTFS pair.".into());
     }
-    if !matches!(
-        change.kind,
-        "append" | "add" | "replace" | "rename" | "delete"
-    ) {
+    if change.lock().is_none()
+        && !matches!(
+            change.kind,
+            "append" | "add" | "replace" | "rename" | "delete" | "commit"
+        )
+    {
         return Err("Unknown LTFS operation.".into());
     }
     let mut index = volume.head().clone();
-    if index.locked {
-        return Err("Locked volume cannot be updated.".into());
+    if index.entries.iter().any(|e| e.open_for_write) || (index.locked && change.lock().is_none()) {
+        return Err("Locked volume or open files prevent this update.".into());
     }
     let verified = verify_history(volume)?;
     index.generation = index
         .generation
         .checked_add(1)
         .ok_or("Generation exhausted.")?;
-    let mut prepared = assemble(Some(volume), index, change)?;
+    let mut prepared = assemble(Some(volume), index, change, options)?;
     prepared.details["verified_historical_hashes"] = json!(verified);
     Ok(prepared)
 }
 
 pub fn plan(root: &Path, change: &Change) -> Result<Value> {
+    plan_with(root, change, &Options::default())
+}
+
+pub fn plan_with(root: &Path, change: &Change, options: &Options) -> Result<Value> {
+    options.check(change)?;
     let mut volume = Volume::open(root)?;
-    if change.kind == "recover" {
-        return super::recovery::recover(&mut volume, change, None);
+    if matches!(change.kind, "recover" | "sync") {
+        return super::recovery::copy_pair(&mut volume, change, None);
     }
-    let prepared = next(&mut volume, change)?;
+    let prepared = next(&mut volume, change, options)?;
     let projected = parse_index(&prepared.xml[0])?;
     let mut info = volume.describe(&projected)?;
     attach(&mut info, prepared.details);
@@ -675,6 +895,17 @@ pub fn plan(root: &Path, change: &Change) -> Result<Value> {
 }
 
 pub fn apply(root: &Path, change: &Change, id: &str, dest: &Path) -> Result<Value> {
+    apply_with(root, change, &Options::default(), id, dest)
+}
+
+pub fn apply_with(
+    root: &Path,
+    change: &Change,
+    options: &Options,
+    id: &str,
+    dest: &Path,
+) -> Result<Value> {
+    options.check(change)?;
     if id.len() != 64
         || !id
             .bytes()
@@ -683,10 +914,10 @@ pub fn apply(root: &Path, change: &Change, id: &str, dest: &Path) -> Result<Valu
         return Err("Supply the plan ID from a reviewed LTFS update.".into());
     }
     let mut volume = Volume::open(root)?;
-    if change.kind == "recover" {
-        return super::recovery::recover(&mut volume, change, Some((id, dest)));
+    if matches!(change.kind, "recover" | "sync") {
+        return super::recovery::copy_pair(&mut volume, change, Some((id, dest)));
     }
-    let prepared = next(&mut volume, change)?;
+    let prepared = next(&mut volume, change, options)?;
     if prepared.details["plan_id"] != id {
         return Err("LTFS plan changed. Review a new plan before applying.".into());
     }

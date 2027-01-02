@@ -1,8 +1,20 @@
-//! SNIA LTFS 2.5.1, Table C.5. Project supplied observations for one medium.
+//! SNIA LTFS 2.5.1, Tables C.2 and C.5. Project supplied observations for one medium.
 //! Never derive these virtual attributes from a stored index or image size.
 
 use serde::Serialize;
 use std::collections::BTreeMap;
+
+/// Optional C.2 control for a caller with an explicit, authorized diagnostic
+/// request. Never dispatch names found in XML. A matching write triggers
+/// exactly one capture regardless of its bytes. Neither a destination nor
+/// any other device parameter comes from the value. None means unhandled.
+pub fn write_drive_control<E>(
+    key: &str,
+    _value: &[u8],
+    capture_dump: impl FnOnce() -> Result<(), E>,
+) -> Option<Result<(), E>> {
+    (key == "ltfs.driveCaptureDump").then(capture_dump)
+}
 
 /// A separate latch per loaded medium. No observation yet means UNKNOWN.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -161,6 +173,30 @@ impl MediaHealth {
 mod tests {
     use super::MediaValue::{Boolean, Number, Text};
     use super::*;
+
+    #[test]
+    fn drive_dump_requires_an_explicit_write_and_propagates_failure() {
+        let mut captures = 0;
+        let mut write = |name: &str, value: &[u8]| {
+            write_drive_control(name, value, || {
+                captures += 1;
+                if captures == 1 { Ok(()) } else { Err("busy") }
+            })
+        };
+        for key in [
+            "ltfs.driveCaptureDump.extra",
+            "ltfs.driveEncryptionState",
+            "driveCaptureDump",
+        ] {
+            assert_eq!(write(key, b"ltfs.driveCaptureDump"), None);
+        }
+        assert_eq!(write("ltfs.driveCaptureDump", b""), Some(Ok(())));
+        assert_eq!(
+            write("ltfs.driveCaptureDump", &[0xff, 0]),
+            Some(Err("busy"))
+        );
+        assert_eq!(captures, 2);
+    }
 
     #[test]
     fn partition_capacity_reports_independent_whole_mib() {

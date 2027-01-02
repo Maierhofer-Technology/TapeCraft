@@ -3,6 +3,7 @@ use records::record;
 use std::fs::{self, OpenOptions};
 use tempfile::{TempDir, tempdir};
 
+mod checkpoints;
 mod equivalence;
 mod segments;
 

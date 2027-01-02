@@ -19,7 +19,7 @@ fn same_generation(a: &Index, b: &Index) -> bool {
     canonical(a) == canonical(b)
 }
 
-fn overlay(mut base: Index, delta: &Index) -> Result<Index> {
+pub(super) fn overlay(mut base: Index, delta: &Index) -> Result<Index> {
     let mut tree: BTreeMap<_, _> = std::mem::take(&mut base.entries)
         .into_iter()
         .map(|e| (e.path.clone(), e))
@@ -55,7 +55,7 @@ fn overlay(mut base: Index, delta: &Index) -> Result<Index> {
             tree.insert(item.path.clone(), item);
         }
     }
-    if !delta.extensions.is_empty() {
+    if !delta.extensions.is_empty() && base.extensions != delta.extensions {
         return Err("Cannot safely apply unknown incremental index extensions.".into());
     }
     base.entries = tree.into_values().collect();
@@ -77,9 +77,48 @@ fn overlay(mut base: Index, delta: &Index) -> Result<Index> {
     Ok(base)
 }
 
+/// Account for reconstructed trees as well as serialized XML. A small
+/// delta can require retaining a very large independent generation.
+#[derive(Clone, Copy)]
+pub(super) struct Budget {
+    pub constructs: usize,
+    pub entries: usize,
+    pub bytes: usize,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            constructs: 4096,
+            entries: 500_000,
+            bytes: 256 * 1024 * 1024,
+        }
+    }
+}
+
+impl Budget {
+    pub fn charge(&mut self, entries: usize, bytes: usize) -> Result<()> {
+        self.constructs = self
+            .constructs
+            .checked_sub(1)
+            .ok_or("Too many LTFS index constructs.")?;
+        self.entries = self
+            .entries
+            .checked_sub(entries)
+            .ok_or("LTFS history has too many entries.")?;
+        self.bytes = self
+            .bytes
+            .checked_sub(bytes)
+            .ok_or("LTFS history exceeds the metadata limit.")?;
+        Ok(())
+    }
+}
+
 pub(crate) struct Volume {
     pub parts: [Partition; 2],
     pub consistent: bool,
+    pub remaining: Budget,
+    pub data_tip: u64,
     pub states: BTreeMap<u64, Index>,
     pub increments: BTreeMap<u64, usize>,
     pub id: String,
@@ -117,8 +156,7 @@ impl Volume {
         let mut increments = BTreeMap::new();
         let mut streak = 0;
         let mut last_delta = None;
-        let mut entry_budget = 500_000usize;
-        let mut history_budget = 256 * 1024 * 1024usize;
+        let mut remaining = Budget::default();
         let mut confirmed = None;
         let mut data_tip = 0;
         for (is_data, chain) in [(true, data), (false, index)] {
@@ -179,12 +217,7 @@ impl Volume {
                 } else {
                     x
                 };
-                entry_budget = entry_budget
-                    .checked_sub(composed.entries.len())
-                    .ok_or("LTFS history has too many entries.")?;
-                history_budget = history_budget
-                    .checked_sub(write_index(&composed)?.len())
-                    .ok_or("LTFS history exceeds the metadata limit.")?;
+                remaining.charge(composed.entries.len(), write_index(&composed)?.len())?;
                 for e in &composed.entries {
                     check_hashes(e)?;
                     for extent in &e.extents {
@@ -247,6 +280,8 @@ impl Volume {
         Ok(Self {
             parts,
             consistent,
+            remaining,
+            data_tip,
             states,
             increments,
             id,
@@ -287,8 +322,12 @@ impl Volume {
         if !self.consistent {
             warnings.push("Incomplete update. Only previously confirmed generations are shown. Preserve both partitions. Updates are disabled.");
         }
-        if index.locked {
-            warnings.push("Volume locked. Updates are disabled.");
+        if index.permanently_locked {
+            warnings.push("Permanent LTFS advisory lock. This volume cannot be updated.");
+        } else if index.locked {
+            warnings.push(
+                "LTFS advisory lock. Only a separate lock change can enable updates on a new copy.",
+            );
         }
         if links > 0 {
             warnings.push("Links are metadata only. Restore regular files separately.");
@@ -301,6 +340,7 @@ impl Volume {
             "version":index.version,"generation":index.generation,"creator":index.creator,
             "generations":self.states.keys().collect::<Vec<_>>(),"consistent":self.consistent,
             "file_count":files,"directory_count":dirs,"total_bytes":bytes,"link_count":links,
+            "lock_state":if index.permanently_locked {"permlocked"} else if index.locked {"locked"} else {"unlocked"},
             "locked":index.locked,"block_bytes":self.parts[0].label.block_size,"compression":self.parts[0].label.compression,
             "index_partition":self.parts[0].label.partition,"data_partition":self.parts[1].label.partition,
             "warning":warnings.join(" "),"physical_io":false}),

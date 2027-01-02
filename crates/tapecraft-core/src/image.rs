@@ -14,6 +14,23 @@ pub(super) fn run(action: Action, input: Arguments, access: &Access) -> Result<O
     let root = || access.input(input.image.as_deref().unwrap_or_default());
     let dest = || access.destination(input.destination.as_deref().unwrap_or_default());
     let source = input.source.as_deref().unwrap_or_default();
+    let source_file = || {
+        let file = Path::new(source);
+        let dir = file
+            .parent()
+            .and_then(Path::to_str)
+            .ok_or("Missing source folder.")?;
+        tapecraft_archive::new_child(
+            &access.input(dir)?,
+            file.file_name().ok_or("Missing file name.")?,
+        )
+    };
+    let version = || {
+        input
+            .xml_version
+            .as_deref()
+            .ok_or("Choose an LTFS XML version.")
+    };
     let item = input.item_path.as_deref().unwrap_or_default();
     let (label, evidence, details) = match action {
         Action::BrowseLtfs => (
@@ -44,28 +61,33 @@ pub(super) fn run(action: Action, input: Arguments, access: &Access) -> Result<O
                 input.volume_id.as_deref().unwrap_or_default(),
                 input.volume_name.as_deref().unwrap_or_default(),
                 &dest()?,
-                input
-                    .xml_version
-                    .as_deref()
-                    .ok_or("Choose an LTFS XML version.")?,
+                version()?,
+            )?,
+        ),
+        Action::CreateSpannedLtfs => (
+            "Split and checked",
+            "ltfs_spanned_create",
+            image::create_spanned(
+                &source_file()?,
+                item,
+                input.volume_id.as_deref().unwrap_or_default(),
+                input.volume_name.as_deref().unwrap_or_default(),
+                version()?,
+                input.segment_bytes.ok_or("Choose the segment size.")?,
+                &dest()?,
             )?,
         ),
         Action::PlanLtfs | Action::ApplyLtfs => {
             let kind = input.change.as_deref().unwrap_or_default();
             let path = match kind {
                 "append" => Some(access.input(source)?),
-                "add" | "replace" => {
-                    let file = Path::new(source);
-                    let dir = file
-                        .parent()
-                        .and_then(Path::to_str)
-                        .ok_or("Missing source folder.")?;
-                    Some(tapecraft_archive::new_child(
-                        &access.input(dir)?,
-                        file.file_name().ok_or("Missing file name.")?,
-                    )?)
+                "add" | "replace" => Some(source_file()?),
+                "rename" | "delete" | "commit" | "sync" | "recover" | "lock" | "unlock"
+                | "permlock"
+                    if source.is_empty() =>
+                {
+                    None
                 }
-                "rename" | "delete" | "recover" if source.is_empty() => None,
                 _ => return Err("Unknown change or unexpected source.".into()),
             };
             let change = image::Change {
@@ -74,19 +96,27 @@ pub(super) fn run(action: Action, input: Arguments, access: &Access) -> Result<O
                 item_path: item,
                 new_path: input.new_path.as_deref().unwrap_or_default(),
             };
+            let options = image::Options {
+                comment: input.comment.as_deref().ok_or("Missing comment.")?,
+                placement: input.placement.as_deref().ok_or("Missing placement.")?,
+                incremental_interval: input
+                    .incremental_interval
+                    .ok_or("Missing incremental interval.")?,
+            };
             if action == Action::PlanLtfs {
                 (
                     "Review LTFS update",
                     "ltfs_plan",
-                    image::plan(&root()?, &change)?,
+                    image::plan_with(&root()?, &change, &options)?,
                 )
             } else {
                 (
                     "Updated and checked copy",
                     "ltfs_apply",
-                    image::apply(
+                    image::apply_with(
                         &root()?,
                         &change,
+                        &options,
                         input.plan_id.as_deref().unwrap_or_default(),
                         &dest()?,
                     )?,
@@ -95,11 +125,19 @@ pub(super) fn run(action: Action, input: Arguments, access: &Access) -> Result<O
         }
         _ => return Err("Expected an LTFS image command.".into()),
     };
-    if action == Action::RestoreSpannedLtfs {
+    if matches!(
+        action,
+        Action::CreateSpannedLtfs | Action::RestoreSpannedLtfs
+    ) {
+        let bytes = if action == Action::CreateSpannedLtfs {
+            "written_bytes"
+        } else {
+            "restored_bytes"
+        };
         return Ok(report(
             format!(
                 "{label} · {} segments · {} bytes",
-                details["segment_count"], details["restored_bytes"]
+                details["segment_count"], details[bytes]
             ),
             evidence,
             details,
@@ -201,6 +239,8 @@ pub(super) fn inspect(xml: &[u8]) -> Result<Outcome, String> {
         "incremental":index.incremental,"physical_io":false,"timestamp":index.update_time,"creator":index.creator,
         "partition":index.location.partition,"location":index.location,"previous":index.previous,
         "previous_incremental":index.previous_incremental,"locked":index.locked,
+        "lock_state":if index.permanently_locked { "permlocked" } else if index.locked { "locked" } else { "unlocked" },
+        "comment":index.comment,
         "preview":preview,"truncated":changes>50});
     let summary = if index.incremental {
         info["change_entries"] = json!(changes);

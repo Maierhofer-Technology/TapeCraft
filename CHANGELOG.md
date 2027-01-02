@@ -1,6 +1,8 @@
 # TapeCraft 0.1.4 · Unreleased
 
-- Add [six shared offline LTFS commands](docs/LTFS-IMAGES.md) to desktop, CLI and MCP. Create a plain tree, browse generations, restore selections, assemble segmented files and plan verified changes in new directories.
+- Add [seven shared offline LTFS commands](docs/LTFS-IMAGES.md) to desktop, CLI and MCP. Create a plain tree, browse generations, restore selections, split and assemble segmented files and plan verified changes in new directories.
+- Support explicit IP placement, a bounded LTFS 2.5 incremental interval, comments, sync copies and advisory lock changes. Reject stale approvals and mixed media pools. All edits target new offline copies.
+- Exercise 12 generations with alternating writers, verify historical points with `ltfsck` and compare split files and neighbor link text on three separate reference mounts.
 - Check partition pairs, Full and Incremental indexes, extents, locks and all five Annex F.3 checksum types. Review and copy the last confirmed pair after an interrupted tail. Direct physical append remains unavailable.
 - Verify [two-way LTFS interchange](docs/LTFS-REFERENCE.md) with the pinned open reference file backend. Choose XML 2.4.0 (default) or 2.5.0 when creating offline volumes. Reject an index below the label version.
 - Inspect standalone label and index XML. Publish the [LTFS test matrix](docs/LTFS-CONFORMANCE.md), including limits and open hardware tests. No backward compatibility guarantee for direct tape profiles and their local catalogs.

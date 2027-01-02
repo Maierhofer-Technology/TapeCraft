@@ -38,7 +38,7 @@ pub fn volume(vol: &Volume, index: &Index) -> Value {
         "ltfs.volumeName":index.volume_name,
         "ltfs.volumeSerial":vol.id,
         "ltfs.volumeUUID":index.uuid,
-        "ltfs.volumeLockState":if index.permanently_locked{2}else{u8::from(index.locked)}
+        "ltfs.volumeLockState":tapecraft_ltfs::coherency::protection::LockState::from_index(index).bits()
     });
     if let Some(root) = index.entries.iter().find(|e| e.path.is_empty()) {
         for a in &root.xattrs {

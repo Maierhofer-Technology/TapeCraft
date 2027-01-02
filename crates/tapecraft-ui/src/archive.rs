@@ -95,11 +95,22 @@ impl Tab {
                 Field::Image if action == Action::RestoreSpannedLtfs => json!(ltfs.spanned_root),
                 Field::Image => json!(ltfs.image),
                 Field::XmlVersion => json!(ltfs.xml_version()),
+                Field::SegmentBytes => json!(ltfs.segment_size().unwrap_or_default()),
                 Field::Generation => json!(ltfs.generation),
                 Field::Change => json!(ltfs.change.key()),
+                Field::Comment => json!(ltfs.comment),
+                Field::Placement => json!(ltfs.placement()),
+                Field::IncrementalInterval => json!(ltfs.incremental_interval),
                 Field::ItemPath if action == Action::RestoreLtfs => json!(ltfs.restore_path),
-                Field::ItemPath if action == Action::RestoreSpannedLtfs => json!(ltfs.spanned_path),
-                Field::ItemPath if ltfs.change == ltfs::Change::Recover => json!(""),
+                Field::ItemPath
+                    if matches!(
+                        action,
+                        Action::CreateSpannedLtfs | Action::RestoreSpannedLtfs
+                    ) =>
+                {
+                    json!(ltfs.spanned_path)
+                }
+                Field::ItemPath if !ltfs.change.needs_path() => json!(""),
                 Field::ItemPath => json!(ltfs.item_path),
                 Field::NewPath => json!(if ltfs.change == ltfs::Change::Rename {
                     ltfs.new_path.as_str()
@@ -108,6 +119,7 @@ impl Tab {
                 }),
                 Field::PlanId => json!(self.plan_id().unwrap_or_default()),
                 Field::Source if action == Action::CreateLtfs => json!(ltfs.create_source),
+                Field::Source if action == Action::CreateSpannedLtfs => json!(ltfs.spanned_source),
                 Field::Source if ltfs::is_offline(action) => json!(if ltfs.change.needs_source() {
                     ltfs.source.as_str()
                 } else {
@@ -159,6 +171,10 @@ impl Form {
                 ),
                 Field::Generation
                 | Field::Change
+                | Field::Comment
+                | Field::Placement
+                | Field::IncrementalInterval
+                | Field::SegmentBytes
                 | Field::ItemPath
                 | Field::NewPath
                 | Field::XmlVersion => {
@@ -198,6 +214,14 @@ impl Form {
                 Field::DriveId => continue, // Shared inventory picker above this form.
                 Field::VolumeId => {
                     changed |= self.volume_fields(ui);
+                    if spec.action == Action::CreateSpannedLtfs {
+                        let hint = "Start with a VOLSER ending in three digits, e.g. ARC001. Each volume increments the number up to 999.";
+                        if !self.volume_id.is_empty() && !ltfs::valid_first_id(&self.volume_id) {
+                            ui.colored_label(ui.visuals().error_fg_color, hint);
+                        } else {
+                            ui.label(caption(ui, hint));
+                        }
+                    }
                     continue;
                 }
                 Field::VolumeName => continue, // Paired with the volume ID.
@@ -278,6 +302,9 @@ impl Form {
                 Field::Source if spec.action == Action::CreateLtfs => {
                     ("Source folder", &mut self.ltfs.create_source)
                 }
+                Field::Source if spec.action == Action::CreateSpannedLtfs => {
+                    ("Source file", &mut self.ltfs.spanned_source)
+                }
                 Field::Source if spec.action == Action::PlanLtfs => {
                     if !self.ltfs.change.needs_source() {
                         continue;
@@ -297,6 +324,9 @@ impl Form {
                 Field::Destination if spec.action == Action::IndexVolume => {
                     ("New local catalog folder", &mut self.destination)
                 }
+                Field::Destination if spec.action == Action::CreateSpannedLtfs => {
+                    ("New LTFS volume set folder", &mut self.destination)
+                }
                 Field::Destination
                     if matches!(spec.action, Action::CreateLtfs | Action::ApplyLtfs) =>
                 {
@@ -309,8 +339,9 @@ impl Form {
                 && !matches!(spec.action, Action::SearchCatalog | Action::ExportCatalog);
             let file = *field == Field::IndexFile
                 || (*field == Field::Source
-                    && spec.action == Action::PlanLtfs
-                    && self.ltfs.change != ltfs::Change::Append);
+                    && (spec.action == Action::CreateSpannedLtfs
+                        || (spec.action == Action::PlanLtfs
+                            && self.ltfs.change != ltfs::Change::Append)));
             let response = ui.label(label);
             ui.horizontal(|ui| {
                 let editor = TextEdit::singleline(value).hint_text(if dest {
@@ -344,6 +375,7 @@ impl Form {
                     if dest {
                         path.push(match spec.action {
                             Action::CreateLtfs => "LTFS partitions",
+                            Action::CreateSpannedLtfs => "LTFS volume set",
                             Action::ApplyLtfs => "Updated LTFS partitions",
                             Action::Create => "TapeCraft Archive",
                             Action::IndexVolume => "Volume catalog",
@@ -415,6 +447,8 @@ pub(super) fn activity(ui: &mut Ui, out: &Outcome, action: Action) {
             ("creator", "Creator"),
             ("timestamp", "UTC"),
             ("partition", "Partition"),
+            ("lock_state", "Advisory lock"),
+            ("comment", "Index comment"),
         ] {
             if let Some(value) = out.details[key].as_str() {
                 ui.horizontal_wrapped(|ui| {

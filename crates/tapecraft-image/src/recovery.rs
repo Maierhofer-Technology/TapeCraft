@@ -1,18 +1,19 @@
-//! Explicit salvage to a new pair. Both endpoints must already have been
+//! Sync a consistent pair or salvage the last confirmed state to a fresh pair. Both endpoints must already have been
 //! confirmed by the chain reader. Never synthesize a missing label or index.
 use super::*;
 
-pub(super) fn recover(
+pub(super) fn copy_pair(
     volume: &mut Volume,
     change: &Change,
     approval: Option<(&str, &Path)>,
 ) -> Result<Value> {
-    if volume.consistent
+    let sync = change.kind == "sync";
+    if volume.consistent != sync
         || change.source.is_some()
         || !change.item_path.is_empty()
         || !change.new_path.is_empty()
     {
-        return Err("Recovery requires an interrupted pair and no source or item paths.".into());
+        return Err("Sync requires a consistent pair and recovery requires an interrupted pair. Neither takes a source or item path.".into());
     }
     let head = volume.head();
     let stops = [
@@ -25,19 +26,20 @@ pub(super) fn recover(
     let mut fingerprints = Vec::new();
     let mut prefixes = Vec::new();
     for (i, p) in volume.parts.iter_mut().enumerate() {
-        sizes[i] = p.after_index(stops[i])?;
         let mut f = regular(&volume.root.join(NAMES[i]))?;
         let len = f.metadata().map_err(error)?.len();
+        sizes[i] = if sync { len } else { p.after_index(stops[i])? };
         removed += len.checked_sub(sizes[i]).ok_or("Truncated checkpoint.")?;
         fingerprints.push(digest(&mut f)?);
         prefixes.push(p.copy_bytes(sizes[i], &mut io::sink())?);
     }
-    if removed == 0 {
+    if !sync && removed == 0 {
         return Err("No recoverable LTFS tail.".into());
     }
     let checked = update::verify_history(volume)?;
     let request = json!([
-        "ltfs-recover-1",
+        "ltfs-copy-1",
+        change.kind,
         env!("CARGO_PKG_VERSION"),
         volume.root,
         stops,
@@ -52,37 +54,45 @@ pub(super) fn recover(
     let required = sizes[0] + sizes[1];
     if let Some((approved, dest)) = approval {
         if approved != id {
-            return Err("Recovery plan changed. Review the current checkpoints.".into());
+            return Err("Copy plan changed. Review the current checkpoints.".into());
         }
         ensure_space(dest.parent().ok_or("Missing output parent.")?, required)?;
         let mut out = Output::begin(&volume.root, dest)?;
         for i in [1, 0] {
             let mut file = out.create_file(NAMES[i])?;
             if volume.parts[i].copy_bytes(sizes[i], &mut file)? != prefixes[i] {
-                return Err("Recovery input changed.".into());
+                return Err("Copy input changed.".into());
             }
             file.sync_all().map_err(error)?;
         }
         let copy = Volume::open(out.root())?;
         if !copy.consistent || copy.head() != volume.head() {
-            return Err("Recovered pair failed LTFS validation.".into());
+            return Err("Output pair failed LTFS validation.".into());
         }
         for (i, name) in NAMES.iter().enumerate() {
             if digest(&mut regular(&out.root().join(name))?)? != prefixes[i]
                 || digest(&mut regular(&volume.root.join(name))?)? != fingerprints[i]
             {
-                return Err("Recovery inputs or copy changed.".into());
+                return Err("Inputs or copy changed.".into());
             }
         }
         info = copy.describe(copy.head())?;
         info["readback_verified"] = json!(true);
         out.commit();
-    } else {
+    } else if !sync {
         info["warning"] = json!(
             "Recovery copies only the last confirmed pair. Preserve the originals for inspection of all later records."
         );
     }
-    info["change"] = json!("recover");
+    if sync {
+        info["previous_generation"] = info["generation"].clone();
+        info["added_bytes"] = json!(0);
+        info["comment"] = json!(volume.head().comment.as_deref().unwrap_or_default());
+        info["incremental_interval"] = json!(0);
+        info["incremental_count"] = json!(0);
+        info["placement"] = json!("data");
+    }
+    info["change"] = json!(change.kind);
     info["excluded_bytes"] = json!(removed);
     info["plan_id"] = json!(id);
     info["required_bytes"] = json!(required);

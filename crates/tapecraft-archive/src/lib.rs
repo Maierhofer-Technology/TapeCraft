@@ -356,6 +356,14 @@ impl Output {
         Self::new(&canonical_directory(source)?, destination)
     }
 
+    /// Create a new, rollback-owned directory for a regular file input.
+    pub fn begin_file(source: &Path, destination: &Path) -> Result<Self, String> {
+        if !checked_metadata(source)?.is_file() {
+            return Err("Expected a regular source file.".into());
+        }
+        Self::create(None, destination)
+    }
+
     pub fn root(&self) -> &Path {
         &self.path
     }
