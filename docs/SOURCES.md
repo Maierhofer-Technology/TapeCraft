@@ -66,6 +66,8 @@ The [conformance ledger](LTFS-CONFORMANCE.md) records the edition check, clause 
 
 [SNIA LTFS 2.5.1][ltfs] §§9.2.4, 9.2.11–19, 10.4–5 and Annexes C.2, C.4, F.1 and F.4 guide the incremental interval, IP placement, commit and sync proposals, advisory lock changes, host fields, segment links and pool identifiers. The initial limits of 32 deltas per append and 32 generated volumes are local safeguards. Requiring all selected volumes to agree on the presence and value of a pool UUID is a local selection rule.
 
+**Schema rerun on 2027-01-02.** With the local Annex A and B transcriptions and `xmllint --nonet`, check both streams of one IP append and a three-volume split per edition. Use three input files, incremental interval 2 on 2.5.0 and zero on 2.4.0. Of 40 XML documents, 27 validated. The only diagnostics on the remaining 13 were character content inside `value` elements, in ten 2.4 Full and three 2.5 Incremental Indexes. All labels and 2.5 Full Indexes validated. Removing these values would discard checksums, offsets or pool identity. The schema result is separate from the successful reference mounts.
+
 The additional independent checks use the installed peer's `ltfsck -h` and `-p` command help and observed output on generated files. Only verification mode (`-n`) runs with the file backend. The test checks historical generation identifiers and a UTF-8 message, then compares every record and filemark. No external implementation code or test media are included.
 
 Independent physical tape mounts and cross-writer trials remain open. No drive results can be inferred from schema, file backend or fixture tests.

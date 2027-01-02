@@ -387,3 +387,30 @@ fn explicit_sync_read_and_write_use_the_same_reviewed_flush() {
         }
     }
 }
+
+#[test]
+fn readback_rejects_a_valid_but_changed_intermediate_index() {
+    let (dir, src, base) = fixture();
+    let dest = dir.path().join("updated");
+    let opts = Options {
+        incremental_interval: 1,
+        ..Default::default()
+    };
+    updated(&base, &append(&src, "week"), &opts, &dest);
+    let path = dest.join("data.tap");
+    let mut dp = Partition::open(&path).unwrap();
+    let delta = write_index(&dp.indexes[1]).unwrap();
+    let full = write_index(&dp.indexes[2]).unwrap();
+    dp.verify_written(std::slice::from_ref(&delta), &full)
+        .unwrap();
+    drop(dp);
+    let mut bytes = fs::read(&path).unwrap();
+    let start = bytes.windows(delta.len()).position(|s| s == delta).unwrap();
+    let name = b"<name>first</name>";
+    let offset = delta.windows(name.len()).position(|s| s == name).unwrap();
+    bytes[start + offset + 6] = b'F';
+    fs::write(&path, bytes).unwrap();
+    let mut reopened = Volume::open(&dest).unwrap();
+    assert!(reopened.consistent);
+    assert!(reopened.parts[1].verify_written(&[delta], &full).is_err());
+}

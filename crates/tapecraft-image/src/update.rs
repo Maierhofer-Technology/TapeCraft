@@ -716,10 +716,26 @@ fn emit(mut origin: Origin, change: &Change, prepared: Prepared, dest: &Path) ->
         return Err("Incomplete LTFS readback.".into());
     }
     for (p, name) in NAMES.iter().enumerate() {
+        let earlier = if p == 1 {
+            prepared.checkpoints.as_slice()
+        } else {
+            &[]
+        };
+        reopened.parts[p].verify_written(earlier, &prepared.xml[p])?;
         if let Origin::Copy(volume) = &origin {
             let prefix = volume.parts[p].end;
             if digest(&mut regular(&out.root().join(name))?.take(prefix))? != prepared.prefixes[p] {
                 return Err("Historical LTFS data readback mismatch.".into());
+            }
+        } else if let Origin::New { label, id } = &origin {
+            let mut expected = label.clone();
+            expected.partition = if p == 0 {
+                label.index_partition
+            } else {
+                label.data_partition
+            };
+            if reopened.parts[p].label != expected || reopened.id != *id {
+                return Err("LTFS label readback mismatch.".into());
             }
         }
     }

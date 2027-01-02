@@ -216,6 +216,31 @@ impl Partition {
         Ok(())
     }
 
+    /// Validate every emitted XML record against the plan, including
+    /// intermediate states which a matching final Full cannot authenticate.
+    pub fn verify_written(&mut self, earlier: &[Vec<u8>], full: &[u8]) -> Result<()> {
+        let start = self
+            .metadata
+            .len()
+            .checked_sub(earlier.len() + 1)
+            .filter(|&i| i > 0)
+            .ok_or("Missing LTFS checkpoint during readback.")?;
+        let block = self.label.block_size;
+        for (i, xml) in earlier.iter().map(Vec::as_slice).chain([full]).enumerate() {
+            let range = self.metadata[start + i].clone();
+            let chunks = xml.chunks(block as usize);
+            if range.len() != chunks.len() + 2 {
+                return Err("Unexpected LTFS checkpoint framing.".into());
+            }
+            for (record, expected) in (range.start + 1..range.end - 1).zip(chunks) {
+                if self.read_record(record, block)? != expected {
+                    return Err("LTFS checkpoint readback mismatch.".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn after_index(&self, pos: Position) -> Result<u64> {
         let span = self
             .metadata

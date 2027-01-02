@@ -182,6 +182,9 @@ impl Piece {
 
     fn verify(&self, root: &Path) -> Result<Index> {
         let mut volume = Volume::open(&root.join(&self.segment.volume_id))?;
+        for (p, xml) in volume.parts.iter_mut().zip(&self.xml) {
+            p.verify_written(&[], xml)?;
+        }
         let (_, index) = volume.states.pop_last().ok_or("Missing LTFS index.")?;
         if !volume.consistent
             || !volume.states.is_empty()

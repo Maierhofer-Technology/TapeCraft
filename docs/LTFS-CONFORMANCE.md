@@ -240,7 +240,7 @@ Annex F is normative. Selecting a profile is optional. Apply its conditional rul
 | 2.2.ordinary | T | Read without TapeCraft wrapper, local catalog or creator match | Create a directly browsable ordinary tree | Independent empty folder and Unicode file | Require private manifest | All | P/P | [independent] [weeks] [ui-separate] [exchange] | [#17] |
 | 5.4.append | T | Check original UUID, generation and retained extents | Budget both partitions and require separate append approval with no path to format | Three dated folders | UUID substitution or path collision | All | P/P | [weeks] [history] [ui-approval] [recheck] [budget] [peer-weeks] [ip-interrupt] | [#14] |
 | 9.2.edits | T | Restore current and earlier trees separately | Create, append, rename, replace and logically delete | Recover old bytes after rename | Claim physical erasure after deletion | All | P/P | [edits] [ui-history] [clients] [peer-weeks] | [#17] |
-| 10.interrupt | T | Find last provably consistent state at every update boundary | Offer separately authorized recovery, no automatic repair | Failure after data flush | Blank retry or repair on read | All | P/P | [interrupt] [ui-history] [same-load] [recover] [recover-ui] [peer-checkpoints] [ip-interrupt] | [#18] |
+| 10.interrupt | T | Find last provably consistent state at every update boundary | Offer separately authorized recovery, no automatic repair | Failure after data flush | Blank retry or repair on read | All | P/P | [interrupt] [ui-history] [same-load] [recover] [recover-ui] [peer-checkpoints] [ip-interrupt] [checkpoint-bytes] | [#18] |
 | 2.2.virtual | T | Import freshly formatted peer records and restore by digest | Mount TapeCraft records without a catalog and alternate writers | Fresh FUSE mounts with three or four generations | Peer writes an index below the label floor or payload bytes change | Linux | P/P | [exchange] [floor] [corrupt] [peer-checkpoints] [peer-blocks] [peer-mcp] [peer-delta] [peer-weeks] [peer-split] | [#19] |
 | 2.2.physical | T | Confirm Windows and Linux paths independently | Keep each transport disabled pending qualification | Read-only reload per OS | Treat adapter discovery as tape proof | Lab | U/U | - | [#10] |
 | 2.2.weekly | T | Independently verify first and last weeks after protected reload | Separate authorized disposable media and separate loads | Three writes, fresh catalog | Compare only cached bytes | Lab | U/U | - | [#15] |
@@ -411,6 +411,7 @@ See [reproduction and boundaries](LTFS-REFERENCE.md). The Python exchange tests 
 - [copy-sync] `commit_advances_history_but_sync_copies_both_streams_even_with_end_markers`
 - [sync-control] `explicit_sync_read_and_write_use_the_same_reviewed_flush`
 - [copy-lock] `advisory_changes_are_isolated_and_permanent_locks_survive_reopening`
+- [checkpoint-bytes] `readback_rejects_a_valid_but_changed_intermediate_index`
 - [ip-interrupt] `interrupted_ip_payload_and_delta_streak_recover_only_the_original_pair`
 - [split-write] `spanned_create_writes_exact_offsets_links_hashes_and_independent_volume_pairs`
 - [split-tail] `spanned_tail_changes_publish_new_sets_and_keep_every_original_readable`
@@ -568,6 +569,7 @@ For each fixture key record the revision, operating system, tool versions, direc
 [copy-sync]: ../crates/tapecraft-image/src/tests/checkpoints.rs
 [sync-control]: ../crates/tapecraft-image/src/tests/checkpoints.rs
 [copy-lock]: ../crates/tapecraft-image/src/tests/checkpoints.rs
+[checkpoint-bytes]: ../crates/tapecraft-image/src/tests/checkpoints.rs
 [ip-interrupt]: ../crates/tapecraft-image/src/tests/checkpoints.rs
 [split-write]: ../crates/tapecraft-image/src/spanned/tests.rs
 [split-tail]: ../crates/tapecraft-image/src/spanned/tests.rs
