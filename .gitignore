@@ -6,6 +6,7 @@
 *.log
 .env*
 *.tape
+*.tap
 *.vbk
 *.vib
 *.vbm

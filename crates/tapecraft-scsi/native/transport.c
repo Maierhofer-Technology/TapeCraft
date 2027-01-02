@@ -22,6 +22,10 @@ static bool fail(const char *msg) {
     return false;
 }
 
+#ifdef TC_TRANSPORT_TEST
+// The unit test replaces only the I/O boundary. No real task can be issued.
+static int task(Device, uint8_t[16], unsigned, uint8_t *, unsigned, bool, unsigned);
+#else
 static int task(Device d, uint8_t cdb[16], unsigned clen, uint8_t *bytes,
                 unsigned size, bool out, unsigned seconds) {
     SCSITaskInterface **t = (*d)->CreateSCSITask(d);
@@ -61,6 +65,7 @@ static int task(Device d, uint8_t cdb[16], unsigned clen, uint8_t *bytes,
             cdb[0], (unsigned)rc, (unsigned)status, sense, (unsigned long long)done, size);
     return -1;
 }
+#endif
 
 static bool position(Device d, unsigned partition, uint64_t object) {
     uint8_t cmd[16] = {0x34, 6}, p[32] = {0};
@@ -90,12 +95,17 @@ static bool select_page(Device d, const uint8_t current[64]) {
     return task(d, cmd, 6, body, sizeof body, true, 120) == sizeof body;
 }
 
+static bool compression_matches(Device d, bool enabled) {
+    uint8_t b[64];
+    return mode_page(d, 0x0f, b) && (b[14] >> 7) == enabled;
+}
+
 static bool set_compression(Device d, bool enabled) {
     uint8_t b[64];
     if (!mode_page(d, 0x0f, b) || !(b[14] & 0x40)) return false;
     if ((b[14] >> 7) == enabled) return true;
     b[14] = (uint8_t)((b[14] & 127) | (enabled ? 128 : 0));
-    return select_page(d, b) && mode_page(d, 0x0f, b) && (b[14] >> 7) == enabled;
+    return select_page(d, b) && compression_matches(d, enabled);
 }
 
 static bool encryption_off(Device d) {
@@ -280,11 +290,8 @@ static bool exchange(Device d) {
                     return fail("Cannot verify compression or encryption after format.");
             }
             if (!locate_start(d,p)) return fail("Could not verify start of LTFS partition.");
-            if (writing) {
-                uint8_t b[64];
-                if (!mode_page(d,0x0f,b) || (b[14]>>7)!=compression || !encryption_off(d))
-                    return fail("Unexpected compression or encryption mode.");
-            }
+            if (writing && (!compression_matches(d,compression) || !encryption_off(d)))
+                return fail("Unexpected compression or encryption mode.");
         }
         if (!writing) {
             int amount=read_record(d);
@@ -373,8 +380,74 @@ int main(int argc, char **argv) {
 #else
 // Test entry point has no path to a device.
 #include <assert.h>
+
+static struct {
+    uint8_t flags;
+    unsigned reads, selects;
+    bool short_page, reject_select, ignore_select;
+} observed;
+
+static int task(Device d, uint8_t cdb[16], unsigned clen, uint8_t *bytes,
+                unsigned size, bool out, unsigned seconds) {
+    assert(!d && clen == 6);
+    if (!out) {
+        const uint8_t sense[6] = {0x1a, 0, 0x0f, 0, 64, 0};
+        assert(!memcmp(cdb, sense, sizeof sense) && size == 64 && seconds == 60);
+        const uint8_t page[28] = {27, 0x88, 0x10, 8, 0x5e,
+                                  [12] = 0x0f, 14, observed.flags, 0x80};
+        memcpy(bytes, page, sizeof page);
+        ++observed.reads;
+        return observed.short_page ? 27 : 28;
+    }
+    const uint8_t select[6] = {0x15, 0x10, 0, 0, 20, 0};
+    assert(!memcmp(cdb, select, sizeof select) && size == 20 && seconds == 120);
+    // MODE SELECT must change only DCE, retaining the buffered mode,
+    // capability bit and decompression setting from the sensed page.
+    const uint8_t body[20] = {0, 0, 0x10, 0, 0x0f, 14, observed.flags ^ 0x80, 0x80};
+    assert(!memcmp(bytes, body, sizeof body));
+    ++observed.selects;
+    if (observed.reject_select) return -1;
+    if (!observed.ignore_select) observed.flags = bytes[6];
+    return 20;
+}
+
+static void declared_compression_is_verified_before_each_partition(void) {
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        const bool enabled = mode != 0;
+        memset(&observed, 0, sizeof observed);
+        observed.flags = enabled ? 0x40 : 0xc0;
+        assert(set_compression(NULL, enabled));
+        assert(observed.reads == 2 && observed.selects == 1);
+        assert(set_compression(NULL, enabled));
+        assert(observed.reads == 3 && observed.selects == 1);
+        // A changed mode after format must be set and read back again.
+        observed.flags ^= 0x80;
+        assert(set_compression(NULL, enabled));
+        assert(observed.reads == 5 && observed.selects == 2);
+        assert(compression_matches(NULL, enabled));
+        // At partition start only a check is allowed. Drift must stop I/O.
+        observed.flags ^= 0x80;
+        assert(!compression_matches(NULL, enabled));
+        assert(observed.selects == 2);
+        observed.ignore_select = true;
+        assert(!set_compression(NULL, enabled));
+        assert(observed.selects == 3 && observed.reads == 9);
+        observed.reject_select = true;
+        assert(!set_compression(NULL, enabled));
+        assert(observed.selects == 4 && observed.reads == 10);
+        observed.short_page = true;
+        assert(!set_compression(NULL, enabled));
+        assert(!compression_matches(NULL, !enabled));
+        observed.short_page = false;
+        observed.flags &= ~0x40;
+        assert(!set_compression(NULL, enabled));
+        assert(observed.selects == 4);
+    }
+}
+
 int main(void) {
     (void)session;
+    declared_compression_is_verified_before_each_partition();
     Report r={.state=READY};
     set(&r,WP,0); set(&r,WORM,0); set(&r,TYPE,0); set(&r,DENSITY,0x5e);
     set(&r,PARTITIONS,1); set(&r,MAXIMUM,11444091); set(&r,REMAINING,11444091);

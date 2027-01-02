@@ -6,7 +6,7 @@ This is the working agreement for AI-led development. A new session should be ab
 
 [GitHub issues](https://github.com/Maierhofer-Technology/TapeCraft/issues) are the backlog. Assign the relevant [milestone](https://github.com/Maierhofer-Technology/TapeCraft/milestones) and link the implementing PR to each issue. Close a version milestone only after verifying the published assets. [BOARD.md](../memory/BOARD.md) points to at most three active outcomes. [ROADMAP.md](../ROADMAP.md) describes the sequence of capabilities. Add an immutable handoff to `memory/sessions/` per significant change. Keep durable tradeoffs in numbered [decisions](decisions/0001-workspace.md). When a new decision supersedes one, link both.
 
-The workspace has ten crates. Nine form the application and one contains test fixtures.
+The workspace has eleven crates. Ten form the application and one contains test fixtures.
 
 | Component | Owner of behavior | It must not do |
 | --- | --- | --- |
@@ -16,7 +16,8 @@ The workspace has ten crates. Nine form the application and one contains test fi
 | tapecraft-mcp | Bounded JSON-RPC messages, lifecycle and tool responses | Accept root changes from tool calls |
 | tapecraft-archive | Directory archives, folder catalogs, plain copies, payload records, SHA-256 and rollback | Open a tape device or infer physical verification from a filesystem read |
 | tapecraft-catalog | Validated index snapshots, verified manifest evidence, offline search and conflict reporting | Trust cached paths for extraction, choose a cartridge or issue device commands |
-| tapecraft-ltfs | Full Index XML preview, labels, extents and initial generation layout | Access devices or authorize filesystem writes |
+| tapecraft-ltfs | Labels, Full and Incremental XML, metadata constraints, coherency checks and initial direct layout | Access devices or authorize filesystem writes |
+| tapecraft-image | Offline record framing, LTFS history, placement, checkpoints, bound plans, verified copies, recovery and spanned sets | Open a device, edit an input pair or infer a writable cartridge |
 | tapecraft-scsi | OS inventory, generation rules and macOS helpers for cartridge status and tape transport | Turn a model string into permission for I/O or expose raw commands to clients |
 | tapecraft-update | Stable release lookup, digest verification, macOS staging and replacement | Accept an arbitrary URL or installation path |
 | tapecraft-simulator | Test-only fixture for a temporary directory archive and byte comparison | Ship as a command or access hardware or operator data |
@@ -35,7 +36,9 @@ Separate crates for transport encryption and recovery are warranted when each ha
 
 ## Command parity
 
-The desktop, JSON CLI and MCP use the [same 19 operations](AUTOMATION.md). Dispatch validates exact parameter names and types. The desktop starts with OS drive discovery enabled and online checks disabled. Headless invocations act on explicit arguments. Finder documents open the desktop review screen only. Keep the document handler free of device operations.
+The desktop, JSON CLI and MCP use the [same 26 operations](AUTOMATION.md). Dispatch validates exact parameter names and types. The desktop starts with OS drive discovery enabled and online checks disabled. Headless invocations act on explicit arguments. Finder documents open the desktop review screen only. Keep the document handler free of device operations.
+
+The [seven offline LTFS commands](LTFS-IMAGES.md) use the same core schema and defaults. Keep plan and apply options identical. Test that changing the source, comment, placement or incremental interval invalidates a reviewed plan. Check the original bytes after both success and failure. Exercise [egui workers](../crates/tapecraft-ui/src/tests/ltfs_files.rs) and [CLI/MCP processes](../crates/tapecraft/tests/parity.rs) against temporary files. Record [independent reference exchange](LTFS-REFERENCE.md) separately from the local readback and hardware evidence.
 
 The SCSI crate owns platform probes. The core owns status, instructions and approved support destinations. The desktop can open a support site only after a click. A generic PCI controller must be diagnosable without the vendor utility or Thunderbolt. An optional controller query requires an authenticated tool, bounded read-only arguments and a fixture proving the fallback on partial evidence.
 

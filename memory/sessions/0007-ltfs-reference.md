@@ -1,0 +1,13 @@
+# 0.1.4 · Independent virtual LTFS exchange
+
+2026-12-31 · [PR #20](https://github.com/Maierhofer-Technology/TapeCraft/pull/20) · [Prior handoff](0006-ltfs-interchange.md) · [Reproduction and limitations](../../docs/LTFS-REFERENCE.md)
+
+The [176-case ledger](../../docs/LTFS-CONFORMANCE.md) separates the file backend test from the three physical trials. New offline pairs use XML 2.4.0 by default. Keep the 2.5.0 option and the version-floor rejection on all three surfaces. No migration of old TapeCraft releases is required. The direct macOS profile is unchanged.
+
+**Evidence.** The Apple silicon CLI exchanged real records with the pinned Linux reference via Docker Desktop in both directions. Tests cover three and four generations, hashes, attributes, sparse ranges, earlier trees, a corrupt payload, refusal of a lower-version update, the peer's refusal of an interrupted incremental tail and a successful mount after explicit recovery into a new pair. The workflow repeats these cases on Ubuntu. No hardware was involved. Check the latest PR run before merging.
+
+**Review.** An independent review prompted changes to normalized-path collisions, exclusive creation, sparse extent assertions, UID exhaustion, writable children in read-only directories and timestamp preservation. SHA-256 remains the output default. The five stored checksum types are compared during extraction and historical verification. Shared range, permission, segment, MAM, health and coherency cases are synthetic. Formatting, strict Clippy, dependency notices and 210 local tests per profile passed. Four discovery cases were filtered locally. The package check and fixture generator are ignored by the normal suite. The interchange script explicitly runs the generator. See the PR for native CI results.
+
+The optimized stdio MCP server separately restored a peer volume, appended 60 files and returned the complete two-page catalog. The peer verified all 67 paths on remount. The automated test checks CLI and MCP browse agreement and additional 16 KiB, 256 KiB and 1 MiB block sizes. The default peer label can have six spaces in VOL1 and an empty volume name. Preserve these values during exchange.
+
+**Next.** Review the remaining G and S cells. The updater writes Full checkpoints and DP payloads. There is no multi-volume writer, mounted control interface or configurable product delta interval. Evaluate a second independent peer when available. Hardware trials need separate authorization, expendable media, identity, capacity, protection, durable flush, MAM and protected reload checks. No release, installed update or new physical write path.

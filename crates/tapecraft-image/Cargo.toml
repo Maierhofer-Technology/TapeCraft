@@ -1,0 +1,27 @@
+[package]
+name = "tapecraft-image"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tapecraft-ltfs.workspace = true
+tapecraft-archive.workspace = true
+sha2.workspace = true
+crc32fast = "1.5"
+# Annex F.3 comparisons on input only. New files carry SHA-256.
+md-5 = "0.10"
+sha1 = "0.10"
+serde_json.workspace = true
+unicode-normalization.workspace = true
+getrandom = "0.4"
+fs2 = "0.4.3"
+
+[dev-dependencies]
+tempfile.workspace = true

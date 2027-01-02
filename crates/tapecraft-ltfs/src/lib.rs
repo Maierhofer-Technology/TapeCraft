@@ -1,11 +1,14 @@
-//! LTFS Full Index metadata and one initial-session layout (SNIA 2.5.1).
+//! LTFS metadata, coherency and the initial direct-session layout (SNIA 2.5.1).
 //! No device or filesystem I/O. Payload verification belongs to the caller.
 
 use serde::Serialize;
 use xml::attribute::OwnedAttribute;
 use xml::reader::{EventReader, ParserConfig, XmlEvent};
 
+pub mod coherency;
+pub mod health;
 mod layout;
+pub mod standard;
 pub use layout::{BLOCK, Payload, Plan, plan, read_plan, validate_volume};
 
 pub const MAX_INDEX_BYTES: usize = 64 * 1024 * 1024;
@@ -63,17 +66,21 @@ pub fn inspect(xml: &[u8]) -> Result<Index, String> {
     let mut scan = scanner(xml)?;
     let (tag, attrs) = scan.child()?.ok_or(INVALID)?;
     match tag.as_str() {
-        "ltfsincrementalindex" => return Err("Incremental LTFS indexes are unsupported.".into()),
+        "ltfsincrementalindex" => {
+            return Err(
+                "Incremental index requires a complete LTFS preface and valid change records."
+                    .into(),
+            );
+        }
         "ltfsindex" => (),
         _ => return Err("Expected an LTFS Full Index.".into()),
     }
-    if !attrs
+    let version = attrs
         .iter()
-        .any(|a| a.name.local_name == "version" && a.value == "2.5.0")
-    {
-        return Err("Expected LTFS index version 2.5.0.".into());
-    }
-    scan.index.version = "2.5.0".into();
+        .find(|a| a.name.local_name == "version" && a.name.namespace.is_none())
+        .ok_or("Missing LTFS version.")?;
+    standard::check_index_version(&version.value, None, &version.value)?;
+    scan.index.version.clone_from(&version.value);
     while let Some((tag, _)) = scan.child()? {
         match tag.as_str() {
             "generationnumber" if scan.index.generation == 0 => {
@@ -303,6 +310,10 @@ mod tests {
         );
         let index = inspect(xml.as_bytes()).unwrap();
         assert_eq!(index.version, "2.5.0");
+        for version in ["2.2.0", "2.3.0", "2.4.0"] {
+            let xml = full("").replace("2.5.0", version);
+            assert_eq!(inspect(xml.as_bytes()).unwrap().version, version);
+        }
         assert_eq!(index.volume_name, "Example");
         assert_eq!(
             (index.generation, index.directory_count, index.file_count),

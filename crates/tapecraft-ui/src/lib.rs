@@ -3,6 +3,7 @@ mod archive;
 mod cartridge;
 mod catalog;
 mod chrome;
+mod ltfs;
 mod reference;
 mod settings;
 mod setup;
@@ -229,6 +230,7 @@ impl Tab {
             self.form.invalid_path = false;
             self.form.confirmation.clear();
             self.form.page_offset = 0;
+            self.form.ltfs.pending = None;
             self.form.hardware_compression = false;
             self.preselect_cartridge_drive();
         }
@@ -241,7 +243,6 @@ impl Tab {
             self.check_adapters(ctx);
             return;
         }
-        self.outcome = None;
         if self.active == Action::Discover {
             if self.setup_job.is_some() {
                 return;
@@ -250,6 +251,7 @@ impl Tab {
             self.selected = None;
         }
         if let Some(args) = self.take_request() {
+            self.outcome = None;
             let access = if self.active == Action::RestoreItem {
                 match self.form.reference.access() {
                     Ok(access) => access,
@@ -312,6 +314,10 @@ impl Tab {
         }
         if self.active == Action::ReadCartridge {
             self.cartridge(ui);
+            return;
+        }
+        if ltfs::is_offline(self.active) {
+            self.ltfs_workspace(ui);
             return;
         }
         let spec = spec(self.active);
@@ -396,7 +402,7 @@ impl Tab {
             Action::ExportCatalog => "Double-click a .tapecraft file in Finder to review it. Open Restore this folder.tapecraft to select a folder and all its contents.",
             Action::RestoreItem => "Use a write-protected TapeCraft LTO-8 cartridge. Confirm the tape and destination before restoring.",
             Action::IndexVolume => "For recovery, mount the source read-only. Never save the catalog on the tape.",
-            Action::InspectLtfs => "Full Index only. Incremental indexes require their preceding generations.",
+            Action::InspectLtfs => "Use Browse LTFS with both partition files to reconstruct a generation from earlier indexes.",
             Action::CopyFiles => "Use a mounted folder. A filesystem read can be cached. Verify again after remounting.",
             _ => "Choose a local folder or a volume already mounted by an LTFS utility. Veeam tapes and raw devices are unsupported.",
         }));

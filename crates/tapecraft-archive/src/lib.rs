@@ -343,7 +343,7 @@ pub fn new_child(parent: &Path, leaf: &std::ffi::OsStr) -> Result<PathBuf, Strin
 
 // Use exclusive creation throughout. On failure remove only entries we made,
 // preserving any pre-existing or unexpected files in the destination.
-struct Output {
+pub struct Output {
     path: PathBuf,
     directories: Vec<PathBuf>,
     files: Vec<PathBuf>,
@@ -351,6 +351,49 @@ struct Output {
 }
 
 impl Output {
+    /// Own a new directory until commit. Use only in a stable local parent.
+    pub fn begin(source: &Path, destination: &Path) -> Result<Self, String> {
+        Self::new(&canonical_directory(source)?, destination)
+    }
+
+    /// Create a new, rollback-owned directory for a regular file input.
+    pub fn begin_file(source: &Path, destination: &Path) -> Result<Self, String> {
+        if !checked_metadata(source)?.is_file() {
+            return Err("Expected a regular source file.".into());
+        }
+        Self::create(None, destination)
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn commit(mut self) {
+        self.committed = true;
+    }
+
+    /// Resolve portable components and reject links in every existing parent.
+    fn relative(&self, name: &str) -> Result<PathBuf, String> {
+        let mut path = self.path.clone();
+        for component in name.split('/') {
+            if !checked_metadata(&path)?.is_dir() {
+                return Err("Missing output parent".into());
+            }
+            path = new_child(&path, component.as_ref())?;
+        }
+        Ok(path)
+    }
+
+    pub fn create_directory(&mut self, name: &str) -> Result<PathBuf, String> {
+        let path = self.relative(name)?;
+        self.mkdir(path)
+    }
+
+    pub fn create_file(&mut self, name: &str) -> Result<File, String> {
+        let path = self.relative(name)?;
+        self.file(path)
+    }
+
     fn new(source: &Path, destination: &Path) -> Result<Self, String> {
         Self::create(Some(source), destination)
     }

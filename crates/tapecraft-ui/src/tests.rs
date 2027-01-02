@@ -849,6 +849,16 @@ fn catalog_direct_results_include_the_saved_status_and_identity() {
 }
 
 #[test]
+fn common_folder_actions_stay_visible_after_adding_offline_ltfs() {
+    let ctx = Context::default();
+    let mut desktop = ui_fixture(&ctx);
+    desktop.tabs[0].active = Action::Diagnose;
+    desktop.tabs[0].inventory = Some(drives(&[]));
+    click(&ctx, &mut desktop, "Create archive");
+    assert_eq!(desktop.tabs[0].active, Action::Create);
+}
+
+#[test]
 fn setup_uses_the_registered_worker_and_rescans_without_stale_results() {
     let ctx = Context::default();
     let mut desktop = ui_fixture(&ctx);
@@ -920,3 +930,5 @@ fn guide_remains_available_before_connecting_a_card() {
     assert!(fields.iter().any(|(s, _)| s == "Check the slot"));
     assert!(desktop.tabs[0].setup_job.is_none());
 }
+
+mod ltfs_files;

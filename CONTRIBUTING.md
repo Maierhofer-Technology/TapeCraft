@@ -5,11 +5,14 @@ Start with [AGENTS.md](AGENTS.md). Open one issue for one outcome, include a syn
 Run from the workspace root with stable Rust, rustfmt and Clippy.
 
 ```sh
+python3 scripts/check-conformance.py
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 cargo run --locked -- run check_media '{"drive":6,"medium":"5"}'
 ```
+
+For LTFS changes, also run the [open reference exchange](docs/LTFS-REFERENCE.md#reproduce) or check the separate Linux workflow. The test uses only generated partition files and the file backend.
 
 The workspace tests include synthetic archive, LTFS and cartridge fixtures. Cover all [catalog operations](docs/AUTOMATION.md) in offline CLI/MCP checks. Use rejected requests for physical operations. Test denial of tape writes without a matching server grant and installation without desktop approval. Keep release tests offline with local fixtures. For release changes also run `cargo test --locked --workspace --release` and package on the target OS.
 

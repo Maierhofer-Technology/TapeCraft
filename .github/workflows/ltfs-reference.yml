@@ -1,0 +1,38 @@
+name: LTFS interchange
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: interchange-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  file-backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare disposable Linux runner
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends autoconf automake libtool libfuse-dev libicu-dev icu-devtools libxml2-dev uuid-dev libsnmp-dev libsgutils2-dev libattr1-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev
+          test -c /dev/fuse || sudo modprobe fuse
+          test -w /dev/fuse
+          command -v fusermount || sudo apt-get install -y fuse
+      - name: Build unmodified external test programs outside the checkout
+        run: |
+          bash scripts/reference-build.sh "$RUNNER_TEMP/tools"
+          echo "$RUNNER_TEMP/tools/bin" >>"$GITHUB_PATH"
+          echo "$RUNNER_TEMP/tools/sbin" >>"$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/tools/lib" >>"$GITHUB_ENV"
+      - name: Build TapeCraft
+        run: cargo build --locked --quiet
+      - name: Exchange synthetic media with the reference
+        run: python3 -u scripts/check-reference.py
